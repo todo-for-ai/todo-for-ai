@@ -639,3 +639,151 @@
 > - ✅ **治理审计脚本（棘轮机制）**：api-server `scripts/arch_audit.py` + webpage `scripts/arch-audit.mjs`（npm run arch:audit）——文件行数分级（500 warn/800 fail）、分层边界违规、顶层包循环依赖、巨型平铺包预警；FAIL 级违规登记基线（api-server 存量 48 项：含 4 组顶层包循环依赖与 7 个 >800 行文件，全部可见、只许清偿不许新增），未登记新违规 exit 1 阻断合并
 > - ✅ 规模基线实测：三仓非测试源码 ~211K 行（api-server 91.7K / webpage 92.6K / agent-runtime 27K）；最大失控点 api/ 单层平铺 223 文件 50K 行已列为头号治理对象
 > - ⏭️ 下一批：agents 剩余三域包（collab/tasks/governance，已列目录树）、models/services 同构分域、基线债务清偿（循环依赖与超长文件随域包迁移顺路出清）
+
+> **进展（2026-12-12）**：代码平面最后一公里——任务→分支→PR 无人值守（agent-runtime + api-server）：
+> - ✅ **断点定位**：runtime 的 repo 工作区能 clone、能跑 DoD、能存 checkpoint，但**从不 push**；平台建 PR 的端点要求人传 `head_branch`；而 `payload.lease_env` 在平台侧根本没有实现——三处拼起来就是「代码平面断在中间」
+> - ✅ **runtime 发布器**（`src/runtime/repo_publisher.py`）：执行成功后 `git add -A` → 按任务分支 commit（身份显式给定，不依赖 git config）→ `git checkout -B <branch>` → push；无改动跳过（`NO_CHANGES`）、失败不阻断提交（`result.metadata.code_publish` 上报 `pushed/branch/commit/changed_files/reason`）；token 只经 `GIT_CONFIG_*` extraheader 进子进程环境，不写 URL 不落盘
+> - ✅ **repo 任务执行目录修正**（真实缺陷）：Agent 此前在工作区根执行，改动落在 git 工作树之外，发布器 `git status` 永远为空——现设 `agent_workdir = repo_dir`，引擎与 DoD 都在克隆仓库里执行；交接文件同时从工作区根与仓库目录读取
+> - ✅ **平台下发分支与凭据**（`agent_runtime_pull._enrich_repo_dispatch`）：绑仓库 + 任务声明 `repo` 时，pull item 带 `payload.repo.work_branch`（默认 `todo4ai/task-<id>`）与 `payload.lease_env`（凭据解析与平台建 PR 同源：App installation → 绑定 token → `GITHUB_TOKEN`）
+> - ✅ **commit 自动开 PR**（`api/project_repo/auto_pr.py`）：从 `result.metadata.code_publish` 取分支，按自主等级执行——L0 入审批队列（interaction `pr_create`，不触 GitHub）、L1 直接开 PR、L2 开 PR 后证据全过自动合并；commit 响应新增 `code_plane` 字段
+> - ✅ **开 PR 逻辑去重**（`open_pr_for_branch`）：手动端点 / 审批回调 / 自动开 PR 三处共用同一实现（ensure_branch → 422 `no_commits_yet` 可重试 → 证据存证 → L2 自动合并）
+> - ✅ **真 E2E（本地裸仓库 + 假 GitHub API + 真 daemon）**：L1 任务改动推到 `todo4ai/task-15` 并自动开 PR #1（分支内容核对为 Agent 产出）；L2 任务 PR #2 自动合并；L0 任务只入审批队列（`prx-…` pending），审批通过后 PR #3 才真正创建——三条路径全通
+> - ✅ **可替换 API 基址**：`GitHubClient` 支持 `GITHUB_API_BASE`（企业版/测试桩），整条链路可离线验证
+> - ✅ 测试：runtime +8（发布器真 git：推送/无改动跳过/显式分支/缺 url/元数据契约）+2（repo 任务在仓库目录执行、仓库内交接文件被读取，修复前失败）；api-server +9（L0/L1/L2/已记录/同 base/无发布/无绑定/pull 下发分支与凭据/无绑定不臆造）
+> - ⏭️ 待办：GitHub App 实际创建安装（运维步骤）；私有仓库 clone 走 App installation token 的实测；多仓（一个任务跨 N 个仓库）发布
+
+> **进展（2026-12-12 其二）**：前端页面级冒烟门禁（webpage + CI）：
+> - ✅ **问题**：Test Frontend job 只跑 vitest/jsdom；组合根 TDZ 崩溃会让整页白屏而单测全绿——主分支上的 Agents 页白屏正是这么漏出去的
+> - ✅ **scripts/smoke-pages.mjs**：真实 Chromium 走 guest 登录 → 逐页渲染 9 个主页面（dashboard/agents/workflows/command-center/personal-agent/console/projects/organizations/kanban），断言无 `pageerror`、无 React 崩溃 console、DOM 节点数不是空壳；页面超时记录为页面级失败后继续下一张，最后汇总退出码
+> - ✅ **抓错能力实测**：临时回退 Agents 页修复 → 冒烟精确报出 `pageerror: Cannot access 'inbox' before initialization` + `agents (0 nodes)`，其余 8 页照常通过；恢复修复后 9/9 通过
+> - ✅ **浏览器解析**：优先复用 `PLAYWRIGHT_BROWSERS_PATH` / `~/.cache/ms-playwright` 里已装的完整 chromium，不强求再下载
+> - ✅ **CI**：新增 `smoke-frontend-pages` job（MySQL/Redis service + 起后端 + 起 vite dev + `npm run smoke:pages`，失败时 dump 两侧日志），并把它纳入 `regression-test` 与 `notify` 的 needs 与结果判定
+> - ✅ `npm run smoke:pages`；`@playwright/test` 进 devDependencies 并同步 lockfile
+
+> **进展（2026-12-12 其三）**：跨机器协作两层打通 —— 执行节点接线 + 站点联邦（api-server + agent-runtime）：
+> - ✅ **断了的地方先接上**：`api/execution_nodes.py` 写好了却**从未注册进 Flask**（`url_map` 里 0 条 nodes 路由，`require_workspace_access` / `require_project_access` 两个导入根本不存在）；拉取派发路径也**从未应用 task.placement**——三者叠加就是「跨机器调度写了但没人能调到」。现注册蓝图、修鉴权（`unified_auth_required` + `ensure_workspace_access`）、`_fetch_next_task` 经 `node_placement_filter` 过滤硬约束候选并在 pull 响应给出 `placement_gate`（原因分布 + 当前 agent_node）
+> - ✅ **daemon 节点自报**：agent-runtime 启动时 `POST /agent/nodes/register`（`NODE_KEY`/`NODE_REGION`/`NODE_LABELS`/`NODE_CAPABILITIES`，未配置则用 hostname），心跳随 `heartbeat_node` 上报 `leased_tasks`；注册失败不阻断任务主链路
+> - ✅ **站点联邦（跨实例任务协作）**：`federation_sites`（本实例身份）/ `federation_peers`（配对，双向两把密钥，`inbound_key` 只回显一次）/ `federation_delegations`（委托账本 + 状态机）/ `federation_signature_nonces`（防重放）；HMAC-SHA256 签名协议（方法/路径/**wire 原样 query**/时间戳/nonce/body 摘要，±5 分钟窗）；契约见 api-server `docs/SITE_FEDERATION.md`
+> - ✅ **闭环**：A 派人 → B 建本地任务（`tags=['federation', did, 'fed:<siteA>']`，来源以**签名身份**为准而非请求体自报）→ B 的 Agent 经真实 pull/commit 跑完 → commit 尾部自动签名回调 → A 本地任务 DONE 并追加「remote:<site>」产出分节；失败回填 REVIEW；重复终态回报幂等；逾期由编排调度器 Stage 5 `sweep_timeouts` 判 TIMEOUT
+> - ✅ **踩到的真坑（已修）**：来源站点若只写进 `task.content`，Agent commit 时 content 被重写为 Markdown 文档、回传就找不到发起方（`ORIGIN_SITE_UNKNOWN`）——改为写入稳定 tags；`receive_delegation_result` 漏了路由参数导致 500
+> - ✅ **验证**：`test_federation_e2e.py` **两个真实 HTTP 实例**（独立库/真 socket/真 urllib/真签名）25 例全绿，含「B 侧 Agent 经真实 pull/commit 后 A 本地任务自动完成」；`test_execution_nodes_placement.py` 19 例；拉取协议 33 例回归；runtime 节点注册 +2；`arch_audit` PASS
+> - ✅ **对端工作区隔离 + 手动补推**：`FederationPeer.workspace_id` 记录归属工作区，`GET /federation/peers?workspace_id=` 按组织过滤（多租户下不会看到别人的对端）；`POST /federation/inbound/resend`（签名）让对端在自动回调因网络中断失败后手动补推一次结果，发起方按同一幂等语义落账
+> - ⏭️ 待办：对端 workspace 显式映射（按对端路由到不同组织）、双向对等进行中态推送、出站重试退避与 mTLS 可选、前端联邦页交互（派发/撤回）测试加强
+
+> **进展（2026-12-13）**：前端信息架构重构 + 派发可解释性 / 任务路由字段修复（api-server + webpage）：
+> - ✅ **首页从「指标墙」改为「今天要做的事」**：新增 `WorkbenchShell`（待我审核 / 已逾期 / 被阻塞 / Agent 进行中 / 接下来该做，五桶按**可执行动作**分组），每行支持一键通过/打回/开始/解除阻塞；原 455 行指标墙折叠为「平台运营指标」。空状态引导「创建第一个任务」而非满屏 0
+> - ✅ **导航分组 + 语言统一**：9 项平铺中英混杂（Agents/Workflows/个人代理/站点联邦）收敛为 5 个高频入口（首页/项目/Agent/工作流/指挥中心）+「更多」下拉（个人代理/站点联邦/工作台/集成中心/pinned 项目）；修掉 `maxWidth: calc(100% - 400px)` 导致的菜单与用户区重叠
+> - ✅ **深色皮肤可读性（真实缺陷，三处）**：① `.page-container` 写死 `#fff` 面板 + 墨色文字变量，深色底后「浅字白底」整页不可读；② 顶栏背景写死白、菜单选中态写死浅绿块、用户名/页标题写死深灰——全部改取皮肤变量；③ **皮肤真相源**：切换器无条件以服务端为准，服务端存着旧默认 `sky`（已迁移为 super-mario）的老用户，每次刷新都会把本机选的深色覆盖回浅色（体感=「皮肤存不住」）——改为「本机有明确选择则本地优先，并把服务端拉齐」，旧 `sky` 按同一口径迁移。去掉强制撑满视口导致的底部大块空白
+> - ✅ **页首双请求修复**：StrictMode 下 effect 双跑使工作台请求与渲染翻倍（用户看到行数 2 倍）——并发锁 + 卸载守卫合并为一轮一份
+> - ✅ **派发未匹配解释**：`explain_unmatched_task` 给 `required_gap / top_missing / placement_blocked / hints`；修 `score_task_for_agent` 在「Agent 无能力」时提前返回导致永远解释不出缺口
+> - ✅ **任务路由字段被静默丢弃（真实缺陷）**：tasks 创建/更新白名单缺 `required_capabilities`/`placement`，前端一直传、后端一直丢——补齐白名单 + 归一化（字符串/数组、大小写、逗号/空格/中文逗号）+ 非法 placement 400；前端补类型与「放置要求/节点地域」表单 + 编辑回填
+> - ✅ **成片漏导入（真实缺陷）**：静态扫描发现 130+ 处「引用未导入」——`protocols/channels/knowledge/maintenance/sandboxes/reputation/conflicts/workflow` 等模块的写接口一被调用即 500（创建协议、建频道、写 run log、知识条目、工作流暂停/resume/retry 等）；`AuditLog.record` 10 处旧签名（target_type/target_id/user_id/details）加兼容映射；`handoff_task` 变量名 `to_agent`→`target_agent`
+> - ✅ **静态守卫 `scripts/check_unresolved_names.py`**（已接入 `arch_audit`，CI 可跑）：AST 保守检查「函数体内引用既未导入也非局部/闭包捕获的名字」，当前 0 项
+> - ✅ **拆分治理**：`routes_tasks.py` 抽出只读视图 `routes_read_views.py`（保持路由注册顺序）；tasks 路由字段规范化抽到 `task_work_routing.py`
+> - ✅ **验证**：api-server 全量 2727 passed（唯一失败为既有并行隔离问题，单跑通过）；新增 `test_task_routing_fields`(8) / `test_dispatch_explanations`(4) / `test_missing_import_fixes`(5)；webpage 376 tests + tsc + build；浏览器实测工作台/导航/创建表单/深色皮肤
+
+> **进展（2026-12-13 其二）**：跨站任务中间态可见性 + 前端 JSX 导入守卫：
+> - ✅ **黑盒问题**：A 站点委托给 B 后，只有「已派出 / 出结果」两个点，中间数十分钟发起方完全不知道对端是否动手。新增 `POST /federation/delegations/<id>/progress`（签名鉴权）：`progress_percent/note/at/count` 落账本，首次进度自动把状态从 `dispatched` 推进到 `accepted`；**只前进不后退**（乱序到达的旧进度不拉低数字）；终态后忽略
+> - ✅ **接入真实执行路径**：B 侧 Agent `PUT /agents/<id>/assignments/<id>` 带 `progress_rate` 时，若任务是跨站委托则签名回传发起方（`services.federation.report_progress_to_origin`），失败不影响本地 assignment 更新
+> - ✅ **前端可见**：站点联邦页委托账本新增「执行进度」列（进度条 + 一句状态说明，仅 dispatched/accepted 期间展示）
+> - ✅ **前端守卫 `scripts/check-jsx-imports.mjs`**（接入 `npm run arch:audit`）：`.tsx` 用到的 JSX 组件必须已 import/本地定义。本轮修联邦页时 `Tooltip` 漏导入，tsc 未报、运行时整棵组件树渲染为空（jsdom 里表现为「body 是空的」）——守卫已用「移除 import 立即报错」回归验证
+> - ✅ 迁移：`federation_delegations` 增加 4 个 progress 列（幂等 ALTER，SQLite/MySQL）
+> - ✅ 验证：联邦 E2E 26 → **29 passed**（新增进度回报：状态推进、只增不减、终态忽略、未签名拒绝）；前端 380 + 构建 + JSX 守卫 PASS
+
+> **进展（2026-12-13 其三）**：对端连通性自检 + 账本筛选/游标翻页 + 失败提示可操作化：
+> - ✅ **「能不能用」前置可见**：`GET /federation/peers/<id>/health` 签名探测对端 `/federation/status`，返回 `reachable`（网络层）/ `trusted`（签名与配对）/ `hint`（下一步该做什么），不产生任何委托副作用；被撤销的对端直接短路返回提示
+> - ✅ **失败提示翻译**：`_delivery_failure_hint` 把 Connection refused / 超时 / DNS 失败 / 401（配对未完成）/ 404（peer_url 多写了路径）翻译成中文可操作建议，派发失败时原样展示给用户
+> - ✅ **账本可用性**：按对端 / 按状态筛选；`before_id` id 游标翻页（offset 在持续新增时漏/重），前端「加载更早的委托」
+> - ✅ 前端：对端表新增「连通性」列与「检测」按钮，结论以红/橙/绿标签呈现
+> - ✅ 验证：联邦 E2E 36 → **40 passed**（新增 health 3 + paging 1）；前端 382 tests；JSX 守卫通过
+
+> **进展（2026-12-13 其四）**：撤回传播 + 跨站任务来源标识：
+> - ✅ **撤回不传播（真实缺陷）**：A 撤回委托只改自己账本，B 毫无感知会继续跑到完成（白烧算力，还把结果回传给已撤回的委托）。新增 `POST /federation/inbound/delegations/<id>/cancel`（签名），对端把本地任务置 CANCELLED 并释放 ACTIVE assignment；发起方 `cancel_delegation` 落库后签名通知（失败不阻断撤回）
+> - ✅ **踩到的路径坑**：第一版通知打到 `/federation/delegations/<id>/cancel`（对端自己的「发起方撤回」入口），对端账本里没有我们的委托 → 404、任务不停。E2E 直接抓出（B 任务仍是 todo），改走入站路径后通过
+> - ✅ **跨站任务来源可见**：任务详情信息区新增横幅（来源站点 / 委托编号 / 完成后自动回传、被撤回会被取消），不再只是一个裸 `federation` 标签
+> - ✅ 验证：联邦 E2E **42 passed**（11 个测试类）；前端新增 TaskInfoSection 3 例，全量 385 tests + build + JSX 守卫 PASS
+
+> **进展（2026-12-13 其五）**：跨站边界 case 加固：
+> - ✅ **对端无可用项目**：`tasks.project_id` 是 NOT NULL，对端没有项目时此前直接 IntegrityError 500；改为可读 409 并说明「先建项目或设置 FEDERATION_DEFAULT_WORKSPACE_ID」
+> - ✅ **发起方吞掉对端拒绝原因**：只报「HTTP 409」，用户无从排查；现在从对端响应体透传 message（`对端拒绝本次委托（HTTP 409）：Receiver has no project…`）
+> - ✅ **超时不通知对端**：发起方已判超时，对端还在跑到完成并回传到一个终态委托；`sweep_timeouts` 现在同样签名通知对端停止
+> - ✅ **结果落到已删任务**：发起方删了本地任务后远端结果来了会静默丢失；账本 `outcome` 记录 `local_task_missing` + 说明，可查「结果到了但任务没了」
+> - ✅ **跨云时钟漂移**：签名窗口 5 分钟对真实部署偏紧（漂移即 401）；放宽到 15 分钟，超出时报错直接给出「两机时钟相差 N 秒，请检查 NTP」；重放仍由 nonce 兜底
+> - ✅ **对端重装身份漂移**：健康检查发现「记录的 site_id ≠ 对端实际 site_id」时返回 `site_id_mismatch` 并提示更新记录，不再静默沿用旧身份
+> - ✅ **查询退化**：`_find_delegation_task` 从全表扫描收窄为 `created_by LIKE 'federation:%'` 再 Python 侧精确比对
+> - ✅ 验证：联邦 E2E **49 passed**（12 个测试类，新增边界 4 + 时钟 2 + 身份 1）；api 未定义引用 0；arch_audit PASS
+
+> **进展（2026-12-13 其六）**：对端能力缺口前置暴露：
+> - ✅ **悬到超时的隐形浪费**：对端接收委托时已回报 `required_capabilities_missing`，但发起方完全没解析，一律按提交成功处理——委托会悬到超时才失败，用户全程不知道对端根本没有能跑它的 Agent
+> - ✅ **发起方账本落缺口**：派发/重投成功时把缺口写进 `outcome.required_capabilities_missing` + `warning`（中文说明）；重投时缺口消失会清掉旧警告
+> - ✅ **前端可见**：委托账本「执行进度」列在行内显示「对端缺能力: …」火山色标签（进行中与终态都显示）
+> - ✅ **顺带修复**：`FederationDelegation.outcome` 为 null 时消费方 `.get` 直接崩；`to_dict()` 统一 null→`{}`
+> - ✅ 验证：联邦 E2E **51 passed**（新增能力缺口 2 例）；前端页面 5 例 + 全量测试 + build + JSX 守卫
+
+> **进展（2026-12-13 其七）**：对标 REFERENCE_BENCHMARK 落地两项 + 修一个真实登录缺陷：
+> - ✅ **MCP 工具分级加载**（对标 claude-task-master `TASK_MASTER_TOOLS`）：仓库里 **271 个 MCP 工具一次性全暴露**，schema 吃满上下文、选错工具率高。新增 `src/toolset.ts`，`TODO_MCP_TOOLSET=core|standard|all`，默认 core（21 个：任务执行闭环 + 站点联邦派活 + 个人收件箱）。未启用工具的调用返回明确「如何启用」而不是未知工具；`ListTools` 只返回裁剪后的集合。名字均按真实工具名核对（清单写错的名字不会凭空出现）
+> - ✅ **复杂度评估作为独立产物**（对标 claude-task-master 的 complexity report）：新增 `POST /tasks/<id>/complexity-assessment`，先给「1-10 分 / 建议拆几块 / 预估工时 / 风险 / 理由」，**不创建任何子任务**；`should_split` 以推荐数 ≥2 为准，不迷信模型自报布尔。前端拆解弹窗改为**先评估后拆**（建议块数自动填入），评估失败不阻断拆分。MCP 同步新增 `assess_task_complexity`（进 core）
+> - ✅ **真实缺陷：前端读错 token 键**：登录态写 `auth_token`，但 `AIAssistant`（AI 拆解）与 `useCollaborationSSE`（协作事件流）都读 `token` → 真实登录用户这两处**必然 401**。已统一为 `auth_token || access_token`
+> - ✅ 验证：MCP 134 tests（新增 toolset 7） + build；api SERVER 评估 6 例；前端 2 例（先评估后拆 + 评估失败仍可拆）+ tsc/build；双仓守卫 PASS
+
+> **进展（2026-12-13 其八）**：Claude Code / Codex 接入（stdio 契约 + 配置生成 + 安全）：
+> - ✅ **stdout 协议污染（真实缺陷，会直接导致连不上）**：stdio MCP 用 stdout 传 JSON-RPC，但 `config.ts` / `index.ts` / `logger.ts` 用 `console.log/info/debug` 打启动日志 → 客户端读到的第一行不是 JSON。已全部改走 stderr；端到端验证 `initialize`+`tools/list` 时 stdout **0 行非 JSON**，返回 core 21 个工具
+> - ✅ **令牌泄露**：配置示例用 `--api-token` 传令牌，实测会出现在 `ps -ef` 输出里（同机任何人可见）；同时 `config.ts` 打印令牌前 8 字符。已改为只用 env，并去掉令牌片段日志
+> - ✅ **文档修正**：主仓 README（中英）示例用了**不存在的变量** `TODO_API_URL/TODO_API_KEY`（真实是 `TODO_API_BASE_URL/TODO_API_TOKEN`）；mcp README 声称"使用 HTTP Transport"而实际 stdio-only（`TransportFactory` 恒返回 stdio）；部署文档补"不要把令牌写在 args 里"
+> - ✅ **新文档 `docs/AI_CLIENT_INTEGRATION.md`**：Claude Code（`claude mcp add` 与 `.mcp.json`）、Codex（`config.toml`）、Cursor/Claude Desktop（JSON）三套可复制配置；工具集选择、跨站协作用法、常见问题表
+> - ✅ **前端接入页**：MCP 页新增「Claude Code / Codex」标签，按当前站点 origin 生成配置（Claude Code 命令 / Codex TOML / JSON 三种），可粘贴令牌一键复制；默认 standard
+> - ✅ 验证：MCP 135 tests（新增 stdio 纯净端到端 1 例）+ build；前端新增接入页用例；双仓守卫 PASS
+
+> **进展（2026-12-13 其九）**：MCP 接入自检 `whoami`：
+> - ✅ **接通后无法自证**：客户端配好后只能靠「调用某个业务工具碰运气」确认是否打通。新增 `whoami` 工具（进 core，22 个）：一次返回身份（/auth/me）、站点身份与 `site_url` 是否配置、工具集提示与 stdio/令牌安全提示
+> - ✅ **本地真机验证**：临时平台实例 + stdio 子进程实调 `whoami` → 「连接正常：当前登录 guest · 角色 user / 本站点 Todo4AI（site_…）· site_url 未配置 / 工具集说明」
+> - ✅ **降级**：站点身份读不到时返回 null 不报错；文档新增「先跑 whoami」一节
+> - ✅ 验证：MCP **137 tests**（新增 whoami 2） + build；接入文档更新
+
+> **进展（2026-12-14）**：Agent 自主持续性 —— 「等待执行者」而非空转判死（api-server + webpage）：
+> - ✅ **断点定位**：GoalLoop 建轮次任务前 `pick_executor` 从不检查执行者是否在线，离线时仍建任务扔进 TODO、没人领 → 空转到看门狗 `GOAL_LOOP_STUCK_TASK_HOURS`（默认 6 小时）才判死
+> - ✅ **三态在线判定** `services/agent_presence.py`：online（WS 连接或心跳新鲜）/ offline（心跳过期）/ unknown（从未上报）。**派发只排除明确 offline**，unknown 放行——先按一刀切实现，26 个既有 GoalLoop 测试立刻红，说明必须保留兼容档
+> - ✅ **等待执行者** `_await_executor`：无可用执行者时不建任务、**不计 stall**（那是外部条件不是规划失败），只设短退避（`GOAL_LOOP_AWAIT_EXECUTOR_SECONDS` 默认 600s）。循环能撑过整夜，不会两次没人接单就 STALLED
+> - ✅ **自动续上闭环**：看门狗无活跃任务时 `maybe_advance` 读 `retry_after`，到期且 Agent 已上线即推进出任务（单测覆盖「离线→等待→上线→继续」全程）
+> - ✅ **分层约束**：`agent_presence` 不静态 import api，改为 `register_connection_checker` 注入点（Web 进程启动时由 app.py 注册 `is_agent_connected`），非 Web 进程退化为心跳判定
+> - ✅ **前端**：目标循环状态列对 `awaiting_online_executor` 显示「等待执行者」青色 Tag，避免 last_error 字样被误读为卡死
+> - ✅ 验证：api-server 全量 **2750 passed**（唯一失败为既有并行隔离问题，单跑通过）；新增等待执行者 8 例 + 看门狗续跑 1 例；GoalLoop 回归 87；arch_audit + 未定义引用守卫 PASS；前端 389 tests
+
+> **进展（2026-12-14 其二）**：任务级预算（给 Agent 的「这次能花多少」）：
+> - ✅ **缺口**：`budgets` 表是作用域级（agent/project/workspace）硬上限，只决定「停止派发」；**没有任务级预算**，Agent 执行时也拿不到自己任务的目标额度
+> - ✅ **模型/迁移**：`tasks.token_budget / time_budget_seconds / budget_policy`（幂等 ALTER，SQLite/MySQL；实机验证建列与二次执行）
+> - ✅ **下发**：pull payload 新增 `payload.budget`（tokens/time_seconds/on_overrun/note），未设置时不塞空结构
+> - ✅ **Agent 真的能看到**：daemon `_render_task_budget` 把预算渲染进引擎 prompt（Token 预算/时长预算/超预算策略 report|stop/补充说明），未设置时 prompt 原样
+> - ✅ **回报**：`POST /tasks/agent/<id>/budget-report`（agent session 鉴权）返回 overrun/overrun_tokens/overrun_seconds，并写任务时间线日志 + 审计
+> - ✅ **入口**：任务创建/更新接口接收三个预算字段（负值 400、非法 on_overrun 400）
+> - ✅ **踩到的坑（已修）**：插入 `_render_task_budget` 时抢走了 `@staticmethod` 装饰器，`_render_upstream_handoff` 变成实例方法 → runtime 32 个测试红；恢复装饰器后 667 passed（含前序遗留的 repo 发布测试）
+> - ✅ **顺带**：`routes_tasks.py` 853→837 行（DoD 校验与白名单抽到 `task_work_routing`），基线收紧
+> - ✅ 验证：api 新增任务预算 10 例；runtime 新增预算渲染 6 例；runtime 全量 667 passed（6 个为环境缺 RestrictedPython/h2）
+
+> **进展（2026-12-14 其三）**：任务级预算的前端落地（用户真正能设）：
+> - ✅ **类型**：`Task`/`CreateTaskData`/`UpdateTaskData` 加 `token_budget`/`time_budget_seconds`/`budget_policy`
+> - ✅ **创建表单**：四列——Token 预算（千分位显示，泛型 `InputNumber<number>` 修 TS 字面量推断）/ 时长预算（分钟，提交时换算秒）/ 超预算策略（继续并说明 | 到上限即停）/ 预算备注（随预算下发给 Agent）
+> - ✅ **编辑回填**：秒→分钟换算、策略与备注回填
+> - ✅ **任务详情**：信息区显示「任务预算」标签组（Token ≈ N / 时长 ≈ M 分钟 / 策略 / 备注），执行 Agent 与人共享同一事实
+> - ✅ **空值语义**：不填预算时显式传 null（表示不限），不臆造默认策略
+> - ✅ **端到端真机验证**：临时实例中创建带预算任务 → Agent pull payload 收到 `budget {tokens:50000, time_seconds:1800, on_overrun:stop, note}` → 回报 52000 tokens/2100s 正确算出 overrun 2000/300
+> - ✅ 验证：前端 **397 tests**（新增详情展示 3 + buildBudget 边界 5）+ tsc + build + JSX 守卫 PASS
+
+> **进展（2026-12-14 其四）**：任务级预算闭环（从「能看到目标」到「能看到用了多少」）：
+> - ✅ **用量聚合**：新 `services/task_budget_service`，口径为 `llm_call_metrics` 聚合与 Agent 回报值取 max（两者都是累计语义），时长同理（attempt 实时值不压掉完整回报）
+> - ✅ **新列/迁移**：`tasks.budget_used_tokens / budget_used_seconds`（000038），部署自检 `DEPLOY_SCHEMA_VERSION` 16→38 并登记 llm_call_metrics/预算列
+> - ✅ **Agent 侧**：`GET /tasks/agent/<id>/budget` 自查剩余；`budget-report` 改为累计语义并返回 `used/remaining/usage_ratio/overrun`；daemon 每次 attempt 结束自动回报，prompt 段落带「历史已用/剩余/已超支」提示
+> - ✅ **MCP**：`create_task` 支持预算三字段；新增 `get_task_budget` / `report_task_budget`（core 工具集）
+> - ✅ **人类侧**：`GET /tasks/<id>` 带 `budget_status`；任务详情页（**真实产品路径** `TaskDetailContent`，此前预算区块只写在未挂载的 `TaskInfoSection` 里，等于没上线）展示目标/已用/剩余/超支，联邦来源横幅同步迁到真实路径并删除死组件
+> - ✅ **顺带修掉的既有缺陷**：`budget_service.raise_budget_exceeded` 幂等失效与 `request_approval` 事件静默丢失——根因是 `write_agent_audit` 内部 `inspect(has_table)` 在单连接池下触发 BEGIN/ROLLBACK，回滚了同 session 未提交的事件；改为事件先提交再写审计。`deploy_check` 的 services→api 分层违规改为 `sys.modules` 只读探测，架构棘轮从 49 项收紧到 47 项
+> - ✅ 验证：api-server 相关 193 passed；前端 398 tests + tsc + 真实 Chromium 冒烟 10 页全过 + 产品页预算/超支标签实拍确认；arch_audit PASS、未定义引用守卫 PASS
+
+> **进展（2026-12-15）**：预算控制器 v2 —— 从「提示」到「执行面强制」（api-server + agent-runtime + webpage + mcp）：
+> - ✅ **模型**：`tasks.budget`（tokens/cost/时长/回合 × max/min + 策略）+ `budget_enforcement` 强制等级（metered > enforced > observed > unverified，**不允许静默降级**）；与旧三列双向同步，迁移 000039
+> - ✅ **编译**：`services/task_budget_compiler` 作用域+任务预算逐级取最严（上限 min、下限 max），带来源追溯；token 口径钉死 billable=input+output（不含 cache）
+> - ✅ **本地硬闸**：claude `--max-turns` / `--max-budget-usd`（剩余值），`--settings` 注入 budget-gate hooks（PreToolUse deny 做 token 闸、Stop block 做时长/下限）；转录按 message.id 去重累计（实测与 result.usage 吻合）；fail-open + Stop 自限
+> - ✅ **平台兜底**：租约续约下发 `budget_exceeded`；daemon 停子进程并按 `BUDGET_EXCEEDED` 提交；失败归因写审批事件（同任务幂等）
+> - ✅ **完成门**：commit 契约新增 `budget_usage`（判定前先累计并立即提交）；超支且 stop/ask 时 409 `BUDGET_ACK_REQUIRED`，`ack_task_overrun` 后放行——**杜绝「上限 300、实际 1.9 万 tokens 仍 DONE」的静默超支**
+> - ✅ **派发门**：超支且 stop/ask 的任务不再重派（修复 failed→REVIEW→重领的无限烧预算）
+> - ✅ **顺修**：陈旧 ACTIVE attempt 按 now 计时导致的 30 秒假超支；CLI 超时 `FIRST_COMPLETED` 竞态把正常退出误判 ENGINE_TIMEOUT；健康端口硬编码 8080 导致 daemon 静默自退；成功分支丢 usage 导致完成门看到 0 用量
+> - ✅ 验证：api-server services/models 636 passed + api 2095 passed；runtime 单文件全绿（新增 budget_gate 11、超时 2、回报 9）；前端 400 tests + tsc + build；MCP 137 tests + build；**真机端到端**：真实 Claude Code 超小预算任务 → hook/commit 门拦截 → 429/409 → 审批事件落库 → ack 后 DONE
