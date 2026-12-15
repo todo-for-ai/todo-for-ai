@@ -174,6 +174,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # stdioPurity 用例 spawn 的是构建产物 lib/index.js（用户真实运行的也是
+      # 它）。测试自身会在缺失时构建，这里仍显式 build 一次：既保证 tsc 能过
+      # （CI 顺带成了类型门禁），也让测试不必依赖「缺失才构建」的分支。
+      - name: Build (tsc)
+        run: npm run build
+
       - name: Run tests
         run: npm run test:coverage
 
@@ -360,15 +366,19 @@ jobs:
       # agent-runtime 的几个行为门禁需要 import runtime 模块（httpx/structlog 等）
       - name: Install minimal runtime deps
         run: |
-          if [ -d agent-runtime ]; then
+          if [ -f agent-runtime/requirements.txt ]; then
             pip install -r agent-runtime/requirements.txt
+          else
+            echo "::warning::agent-runtime 未检出，跳过其依赖安装"
           fi
 
       - name: Verify hook digest manifest is up to date
         run: |
-          if [ -d agent-runtime ]; then
+          if [ -f agent-runtime/scripts/hook_digest.py ]; then
             python3 agent-runtime/scripts/hook_digest.py --root agent-runtime | \
               python3 -c "import json,sys; m=json.load(sys.stdin); print('manifest ok:', m['files'])"
+          else
+            echo "::warning::agent-runtime 未检出，跳过 hook 清单校验"
           fi
 
       - name: Run budget guarantee gate
@@ -378,6 +388,10 @@ jobs:
       # 用 root 容器跑，非 root 环境脚本会 SKIP 而不是假装通过。
       - name: Verify OS isolation (root container)
         run: |
+          if [ ! -d agent-runtime/src ]; then
+            echo "::warning::agent-runtime 未检出，跳过 OS 隔离检查"
+            exit 0
+          fi
           docker run --rm -v "$PWD/agent-runtime/src:/src" \
             -v "$PWD/scripts/os_isolation_check.py:/check.py" \
             python:3.12-slim-bookworm \
