@@ -22,7 +22,25 @@ jobs:
         working-directory: agent-runtime
 
     steps:
+      # persist-credentials: false —— 否则 checkout 写入的 GITHUB_TOKEN extraheader
+      # 会覆盖下面用 PAT 拉私有子模块的认证。
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # agent-runtime 是私有子模块（git@github.com:todo-for-ai/agent-runtime.git），
+      # 默认 checkout 不会拉子模块，GITHUB_TOKEN 也没有跨仓权限，必须用 PAT secret。
+      - name: Checkout agent-runtime submodule
+        working-directory: .
+        env:
+          SUBMODULES_TOKEN: ${{ secrets.SUBMODULES_TOKEN }}
+        run: |
+          if [ -z "$SUBMODULES_TOKEN" ]; then
+            echo "::error::缺少仓库 secret SUBMODULES_TOKEN（需具备 todo-for-ai/agent-runtime 读权限的 PAT）"
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${SUBMODULES_TOKEN}@github.com/".insteadOf "git@github.com:"
+          git submodule update --init agent-runtime
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -88,6 +106,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout api-server submodule
+        working-directory: .
+        run: git submodule update --init todo-for-ai-api-server
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -138,6 +160,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout MCP submodule
+        working-directory: .
+        run: git submodule update --init todo-for-ai-mcp
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -176,6 +202,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Checkout frontend submodule
+        working-directory: .
+        run: git submodule update --init todo-for-ai-webpage
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -204,10 +234,150 @@ jobs:
           path: |
             todo-for-ai-webpage/coverage/
 
+  smoke-frontend-pages:
+    # 页面级冒烟：真实 Chromium 逐页渲染，挡住 vitest/jsdom 抓不到的整页崩溃
+    # （例如组合根 TDZ 导致的白屏）。需要一个能签发 guest 登录的后端。
+    name: Smoke Frontend Pages
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: todo-for-ai-webpage
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: todo_for_ai
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping" --health-interval=10s
+          --health-timeout=5s --health-retries=3
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout submodules
+        working-directory: .
+        run: git submodule update --init todo-for-ai-webpage todo-for-ai-api-server
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: todo-for-ai-api-server/requirements.txt
+
+      - name: Install backend deps
+        working-directory: todo-for-ai-api-server
+        run: pip install -r requirements.txt
+
+      - name: Start backend
+        working-directory: todo-for-ai-api-server
+        env:
+          DOCKER_ENV: 'true'
+          REDIS_ENABLED: 'true'
+          REDIS_HOST: 127.0.0.1
+          DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/todo_for_ai
+          GITHUB_CLIENT_ID: smoke
+          GITHUB_CLIENT_SECRET: smoke
+          PORT: '50110'
+          HOST: '127.0.0.1'
+          AGENT_CRON_SCHEDULER_ENABLED: 'false'
+        run: |
+          nohup python app.py > /tmp/backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:50110/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:50110/health
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: todo-for-ai-webpage/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install chromium --with-deps
+
+      - name: Start dev server
+        env:
+          VITE_API_PROXY_TARGET: http://127.0.0.1:50110
+        run: |
+          nohup npx vite --host 127.0.0.1 --port 50121 > /tmp/vite.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:50121/ && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:50121/
+
+      - name: Smoke pages
+        env:
+          SMOKE_BASE_URL: http://127.0.0.1:50121
+        run: npm run smoke:pages
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          echo '--- backend ---'; tail -100 /tmp/backend.log || true
+          echo '--- vite ---'; tail -60 /tmp/vite.log || true
+
+  budget-guarantee:
+    name: Budget Guarantee Gate
+    runs-on: ubuntu-latest
+    # 轻量静态/行为门禁：不依赖 DB/Redis，只校验「预算保证」的代码契约是否被
+    # 悄悄改坏（见 docs/BUDGET_CONTROL_DESIGN.md §5 P5）。
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout budget-relevant submodules
+        env:
+          SUBMODULES_TOKEN: ${{ secrets.SUBMODULES_TOKEN }}
+        run: |
+          git submodule update --init --jobs 2 todo-for-ai-api-server
+          if [ -n "$SUBMODULES_TOKEN" ]; then
+            git config --global url."https://x-access-token:${SUBMODULES_TOKEN}@github.com/".insteadOf "git@github.com:"
+            git submodule update --init agent-runtime
+          else
+            echo "::warning::未配置 SUBMODULES_TOKEN，agent-runtime 未检出（部分门禁项会失败）"
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # agent-runtime 的几个行为门禁需要 import runtime 模块（httpx/structlog 等）
+      - name: Install minimal runtime deps
+        run: |
+          if [ -d agent-runtime ]; then
+            pip install -r agent-runtime/requirements.txt
+          fi
+
+      - name: Verify hook digest manifest is up to date
+        run: |
+          if [ -d agent-runtime ]; then
+            python3 agent-runtime/scripts/hook_digest.py --root agent-runtime | \
+              python3 -c "import json,sys; m=json.load(sys.stdin); print('manifest ok:', m['files'])"
+          fi
+
+      - name: Run budget guarantee gate
+        run: python3 scripts/budget_guarantee_gate.py
+
   regression-test:
     name: Regression Test
     runs-on: ubuntu-latest
-    needs: [test-agent-runtime, test-api-server, test-mcp, test-frontend]
+    needs: [test-agent-runtime, test-api-server, test-mcp, test-frontend, smoke-frontend-pages]
     if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
 
     services:
@@ -230,6 +400,20 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout submodules
+        env:
+          SUBMODULES_TOKEN: ${{ secrets.SUBMODULES_TOKEN }}
+        run: |
+          git submodule update --init --jobs 4 todo-for-ai-api-server todo-for-ai-webpage todo-for-ai-mcp
+          if [ -n "$SUBMODULES_TOKEN" ]; then
+            git config --global url."https://x-access-token:${SUBMODULES_TOKEN}@github.com/".insteadOf "git@github.com:"
+            git submodule update --init agent-runtime
+          else
+            echo "::warning::未配置 SUBMODULES_TOKEN，跳过私有子模块 agent-runtime"
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -243,8 +427,10 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install -r agent-runtime/requirements.txt
-          pip install -r agent-runtime/requirements-dev.txt
+          if [ -f agent-runtime/requirements.txt ]; then
+            pip install -r agent-runtime/requirements.txt
+            pip install -r agent-runtime/requirements-dev.txt
+          fi
           pip install -r todo-for-ai-api-server/requirements.txt
           pip install -r todo-for-ai-api-server/requirements-dev.txt
 
@@ -278,7 +464,7 @@ jobs:
   notify:
     name: Notify Test Results
     runs-on: ubuntu-latest
-    needs: [test-agent-runtime, test-api-server, test-mcp, test-frontend]
+    needs: [test-agent-runtime, test-api-server, test-mcp, test-frontend, smoke-frontend-pages, budget-guarantee]
     if: always() && github.event_name == 'schedule'
 
     steps:
@@ -288,11 +474,15 @@ jobs:
           API_SERVER_RESULT: ${{ needs.test-api-server.result }}
           MCP_RESULT: ${{ needs.test-mcp.result }}
           FRONTEND_RESULT: ${{ needs.test-frontend.result }}
+          SMOKE_RESULT: ${{ needs.smoke-frontend-pages.result }}
+          BUDGET_RESULT: ${{ needs.budget-guarantee.result }}
         run: |
           if [ "$AGENT_RUNTIME_RESULT" == "failure" ] || \
              [ "$API_SERVER_RESULT" == "failure" ] || \
              [ "$MCP_RESULT" == "failure" ] || \
-             [ "$FRONTEND_RESULT" == "failure" ]; then
+             [ "$FRONTEND_RESULT" == "failure" ] || \
+             [ "$SMOKE_RESULT" == "failure" ] || \
+             [ "$BUDGET_RESULT" == "failure" ]; then
             echo "Some tests failed!"
             exit 1
           fi

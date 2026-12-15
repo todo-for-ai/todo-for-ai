@@ -444,6 +444,20 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
 | 用量口径一致 | 单测钉死 `billable_tokens = input+output`（不含 cache_read），`build_record` 不得改口径；网关账本与 `llm_call_metrics` 对账脚本 |
 | 真实端到端 | 本机起临时实例，用真实 Claude Code（测两套凭据）跑 `metered`/`enforced`/`observed` 各一条任务，断言：超支/未达下限/审计/审批/展示五处一致 |
 
+**实现（2026-12-15，`906a220` / runtime hook 清单提交）**：
+
+- `scripts/budget_guarantee_gate.py`：20 项检查，失败即 exit 1。
+  关键设计：引擎参数与完成门**执行真实代码 / AST 检查真实调用**，不做字符串
+  匹配——反向验证证明字符串匹配会被「删掉生长行但保留字面量」绕过。
+  已用三次篡改验证会 FAIL：删 `--max-turns`、清单过期、删 `done_gate` 调用。
+- `agent-runtime/scripts/hook_digest.py`：生成 `src/runtime/hooks.manifest.json`
+  （`--write`）与 `BUDGET_HOOK_DIGEST`（`--env`）。
+- `scripts/budget_guarantee_e2e.py`：起 127.0.0.1 临时实例（用完即关），断言
+  `observed` 的「超支 → done 门拦截 → 审批入队 → 详情标记 → 用量落库」链路，
+  以及 `metered` 网关路由可用且不崩。
+- CI 新增 `budget-guarantee` job（不依赖 DB/Redis），并纳入 notify 的结果校验。
+- `tests/unit/services/test_budget_gate_script.py`：**门禁自身**被单测保护。
+
 ---
 
 ## 6. 风险与取舍

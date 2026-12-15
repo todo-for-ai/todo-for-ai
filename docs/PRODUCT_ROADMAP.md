@@ -817,3 +817,10 @@
 > - ✅ **enforced 完整性**：`verify_integrity` 与 `BUDGET_HOOK_DIGEST` 比对 SHA-256；摘要不一致时不挂闸门并记 `_budget_gate_degraded`（不假装有硬闸）
 > - ⏳ 遗留（部署层）：enforced 的 OS 隔离（专用用户 + 只读 hook 目录），需 systemd/容器层改造
 > - ✅ 验证：网关 21 例、budget_gate 15 例；api-server services/models 678 passed；改动文件单跑全绿
+
+> **进展（2026-12-15 其六）**：P5 预算保证回归门禁：
+> - ✅ `scripts/budget_guarantee_gate.py` 20 项检查（失败 exit 1）：引擎参数/超时、hook 完整性+清单一致、强制等级不静默、超支不静默、用量口径、网关可用性
+> - ✅ **行为断言而非字符串匹配**：真实执行 `_claude_argv` / `_effective_timeout`，AST 检查 `done_gate` 被调用；三次篡改（删 `--max-turns` / 清单过期 / 删完成门）均被拦
+> - ✅ `agent-runtime/scripts/hook_digest.py` 生成 hooks.manifest.json + BUDGET_HOOK_DIGEST
+> - ✅ `scripts/budget_guarantee_e2e.py` 临时实例端到端巡检（observed 五处一致 + metered 网关）
+> - ✅ CI 新增 budget-guarantee job（无 DB/Redis 依赖）并纳入 notify；`test_budget_gate_script.py` 让门禁自身受测试保护
