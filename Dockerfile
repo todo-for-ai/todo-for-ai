@@ -52,14 +52,25 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
+# 国内构建加速（可用 build-arg 覆盖；设为空则使用官方源）
+ARG APT_MIRROR=mirrors.aliyun.com
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
 # 安装系统依赖
-RUN apt-get update && apt-get install -y \
-    gcc \
-    default-libmysqlclient-dev \
-    pkg-config \
-    curl \
-    nginx \
-    supervisor \
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ]; then \
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+            [ -f "$f" ] || continue; \
+            sed -i -E "s#(deb\.debian\.org|deb\.security\.debian\.org)#${APT_MIRROR}#g" "$f" || true; \
+        done; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
+        gcc \
+        default-libmysqlclient-dev \
+        pkg-config \
+        curl \
+        nginx \
+        supervisor \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -72,7 +83,13 @@ WORKDIR /app
 
 # 复制后端代码和依赖
 COPY todo-for-ai-api-server/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip 重试参数：国内镜像偶发 BrokenPipe，默认重试次数不够
+RUN if [ -n "$PIP_INDEX_URL" ]; then \
+        pip install --no-cache-dir --timeout 120 --retries 10 \
+            -i "$PIP_INDEX_URL" -r requirements.txt; \
+    else \
+        pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt; \
+    fi
 
 # 复制后端代码，排除敏感文件
 COPY todo-for-ai-api-server/*.py ./
