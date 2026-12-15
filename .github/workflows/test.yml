@@ -374,6 +374,15 @@ jobs:
       - name: Run budget guarantee gate
         run: python3 scripts/budget_guarantee_gate.py
 
+      # OS 隔离必须真机验证（降权是否生效、hook 目录是否真的不可写）：
+      # 用 root 容器跑，非 root 环境脚本会 SKIP 而不是假装通过。
+      - name: Verify OS isolation (root container)
+        run: |
+          docker run --rm -v "$PWD/agent-runtime/src:/src" \
+            -v "$PWD/scripts/os_isolation_check.py:/check.py" \
+            python:3.12-slim-bookworm \
+            sh -c 'pip install -q structlog 2>/dev/null; python3 /check.py'
+
   regression-test:
     name: Regression Test
     runs-on: ubuntu-latest

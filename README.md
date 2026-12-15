@@ -78,6 +78,7 @@ This project uses Git Submodule architecture, splitting different modules into i
 - [Agent Platform Spec v1.0](docs/AGENT_PLATFORM_SPEC.md)
 - [API Documentation](docs/API.md)
 - [Database Design](docs/database-design.md)
+- [AI client integration (Claude Code / Codex / Cursor)](docs/AI_CLIENT_INTEGRATION.md)
 
 ## 🚀 Installation & Quick Start
 
@@ -201,8 +202,9 @@ Once installed, you can immediately start using Todo for AI with your favorite A
       "command": "npx",
       "args": ["@todo-for-ai/mcp"],
       "env": {
-        "TODO_API_URL": "http://localhost:50110/todo-for-ai/api/v1",
-        "TODO_API_KEY": "your-api-key"
+        "TODO_API_BASE_URL": "http://localhost:50110/todo-for-ai/api/v1",
+        "TODO_API_TOKEN": "your-api-token",
+        "TODO_TRANSPORT": "stdio"
       }
     }
   }

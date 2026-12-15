@@ -52,7 +52,6 @@ FROM python:${PYTHON_VERSION}-slim AS python-base
 # 设置环境变量
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # 国内构建加速（可用 build-arg 覆盖；设为空则使用官方源）
@@ -90,16 +89,16 @@ COPY todo-for-ai-api-server/requirements.txt .
 # 避免源码编译；失败自动重试整轮（最多 3 次）。
 RUN set -eux; \
     ok=0; \
-    for attempt in 1 2 3; do \
+    for attempt in 1 2 3 4 5; do \
         if [ -n "${PIP_INDEX_URL:-}" ]; then \
-            pip install --timeout 120 --retries 10 --prefer-binary \
+            pip install --timeout 180 --retries 20 --prefer-binary --no-input \
                 -i "$PIP_INDEX_URL" -r requirements.txt && ok=1 && break; \
         else \
-            pip install --timeout 120 --retries 10 --prefer-binary \
+            pip install --timeout 180 --retries 20 --prefer-binary --no-input \
                 -r requirements.txt && ok=1 && break; \
         fi; \
-        echo "pip 第 $attempt 次失败，清理缓存后重试"; \
-        pip cache purge || true; sleep 5; \
+        echo "pip 第 $attempt 次失败，5s 后重试"; \
+        sleep 5; \
     done; \
     [ "$ok" = "1" ] || exit 1
 

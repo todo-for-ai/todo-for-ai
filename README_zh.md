@@ -78,6 +78,7 @@
 - [Agent 平台规范 v1.0](docs/AGENT_PLATFORM_SPEC.md)
 - [API 文档](docs/API.md)
 - [数据库设计](docs/database-design.md)
+- [AI 客户端接入（Claude Code / Codex / Cursor）](docs/AI_CLIENT_INTEGRATION.md)
 
 ## 🚀 安装与快速开始
 
@@ -201,8 +202,9 @@ TARGET_TASK_ID=123456 STRICT_TARGET_ONLY=true ./scripts/runtime_e2e_once.sh
       "command": "npx",
       "args": ["@todo-for-ai/mcp"],
       "env": {
-        "TODO_API_URL": "http://localhost:50110/todo-for-ai/api/v1",
-        "TODO_API_KEY": "your-api-key"
+        "TODO_API_BASE_URL": "http://localhost:50110/todo-for-ai/api/v1",
+        "TODO_API_TOKEN": "your-api-token",
+        "TODO_TRANSPORT": "stdio"
       }
     }
   }
