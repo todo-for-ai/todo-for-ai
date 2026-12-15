@@ -399,16 +399,28 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
 
 ### P4：`metered` 网关 + 强制等级全链路（把「保证」做实）
 
-1. 平台 LLM 网关：`/llm/v1/*`（Anthropic 兼容优先），单任务绑定的启动凭据，
-   服务端记账与 402 切断；网关故障 fail-open + 熔断，超时与上游故障不放大成事故；
-2. `tasks.budget_enforcement` 落库、随下发、UI 与 API 可见；不可静默降级；
-3. `enforced` 的 OS 隔离（专用用户 + 只读 hook 包 + 启动时 SHA-256 校验）；
-4. 验收：
-   - `metered`：带预算任务跑 Claude Code，网关在超限请求处返回 402，任务以
-     `BUDGET_EXCEEDED` 结束，`llm_call_metrics` 与网关账本一致；
-   - `enforced`：篡改 hook 文件后 daemon 拒绝启动/降级并写审计；
-   - `observed`：不挂 hook 直接跑，`done` 被 `ack_task_overrun` 拦住；
-   - 网关不可用 → 任务仍能执行（fail-open）且标记为 `observed`，不假装有保证。
+**已完成（2026-12-15，api-server `7d42e34` / agent-runtime `e74a487`）**：
+
+1. ✅ 平台 LLM 网关：`api/llm_gateway.py` + `services/llm_gateway.py` ——
+   `/todo-for-ai/api/v1/llm-gateway/v1/messages`（Anthropic 兼容）+ `count_tokens`；
+   单任务绑定 `LlmGatewayToken`（`lgw_`，只存哈希、ttl 对齐 attempt）；
+   请求前按已用+预算判定，超限 **402** 且不接触上游；响应 usage 落
+   `llm_call_metrics(engine=gateway)`（billable=input+output，cache 单列）；
+   上游故障 **fail-open**（502 + failed 指标，不把预算保证变成可用性事故）；
+   上游未配置时 **503**，不假装 metered。上游凭据只从部署环境
+   （`LLM_GATEWAY_UPSTREAM_*`）读取，并对客户端凭据做替换。
+2. ✅ 派发：网关启用且有预算时签发凭据，`lease_env` 注入
+   `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`/`GATEWAY_TOKEN_ID`，
+   `payload.enforcement=metered`；签发失败降级 `enforced`。
+3. ✅ 账本对账：`GET /workspaces/<id>/llm-gateway/reconcile` —— gateway 与
+   非 gateway 的 token 占比；`consistent=false` 即暴露「有流量绕过网关」。
+4. ✅ runtime：存在网关凭据时剥离 `ANTHROPIC_API_KEY`/上游 token，
+   防止 Agent 绕过。
+5. ✅ 真机验证（假上游）：第一次转发 200 并记账 1800+200=2000（cache 5000 单列）；
+   同凭据第二次 **402 `budget_exceeded`**（未接触上游）。
+
+⏳ 待办：`enforced` 的 OS 隔离（专用用户 + 只读 hook 包 + SHA-256 校验）；
+网关熔断（连续上游故障后短期直接 503 快速失败，避免每个请求等超时）。
 
 ### P5：保证机制的回归门禁（防止愿景随时间失守）
 

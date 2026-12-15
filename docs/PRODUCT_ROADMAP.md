@@ -802,3 +802,12 @@
 > - ✅ **前端**：组织预算配额 Tab 新增「待审批的预算超支」（追加额度 / 拒绝）
 > - ✅ **真机验证**：超支任务进 pending → 批准追加 10000 → 上限 100→15000、overrun=false、pending 清空、任务回 TODO
 > - ✅ 验证：预算专项 65 passed；services/models 655 passed（2 失败为既有环境变量/并行问题）；前端 400 tests + tsc + build
+
+> **进展（2026-12-15 其四）**：metered 等级 —— 平台 LLM 网关（P4）：
+> - ✅ **网关**：`/llm-gateway/v1/messages`（Anthropic 兼容）+ count_tokens；单任务 `lgw_` 凭据（只存哈希、ttl 对齐 attempt）；请求前预算判定，超限 402 且不接触上游；响应 usage 落 `llm_call_metrics(engine=gateway)`；上游故障 fail-open（502 + failed 指标）；上游未配置 503 不假装 metered
+> - ✅ **派发**：网关启用且有预算时签发凭据，lease_env 注入 base_url/token，`payload.enforcement=metered`；签发失败降级 enforced
+> - ✅ **对账**：`/workspaces/<id>/llm-gateway/reconcile`——gateway 与非 gateway token 占比，`consistent=false` 即暴露绕过
+> - ✅ **runtime 防绕过**：存在网关凭据时剥离 `ANTHROPIC_API_KEY`/上游 token
+> - ✅ **真机验证**（假上游）：第一次 200 并记账 1800+200=2000（cache 5000 单列）；同凭据第二次 402 `budget_exceeded`（未接触上游）
+> - ⏳ 待办：enforced 的 OS 隔离（专用用户/只读 hook/SHA-256）；网关熔断
+> - ✅ 验证：网关专项 17 例；services/models 673 passed（唯一失败为既有 SECRET_ENCRYPTION_KEY 环境缺失）
