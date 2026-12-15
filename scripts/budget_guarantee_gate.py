@@ -76,6 +76,22 @@ def _func_source(path: Path, func_name: str) -> str:
     return ""
 
 
+def _has_call(path: Path, needle: str) -> bool:
+    """必须是对 `needle(` 的**调用**，不是 import 或注释（字符串匹配会被
+    「只留 import 不留调用」绕过）。"""
+    try:
+        tree = ast.parse(_read(path))
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = getattr(func, "id", None) or getattr(func, "attr", None)
+            if name == needle:
+                return True
+    return False
+
+
 # ── 1. 引擎参数不回归 ─────────────────────────────────────────────
 
 def _load_runtime_module(runtime_root: Path):
@@ -234,17 +250,6 @@ def check_overrun_not_silent(api_root: Path) -> None:
         ok("overrun.done_gate", "完成门在 stop/ask 超支时要求 ack")
     else:
         fail("overrun.done_gate", "done_gate / requires_ack 缺失")
-    def _has_call(path: Path, needle: str) -> bool:
-        """必须是对 `needle(` 的**调用**，不是 import 或注释（字符串匹配同义反复
-        会被「只留 import 不留调用」绕过）。"""
-        for node in ast.walk(ast.parse(_read(path))):
-            if isinstance(node, ast.Call):
-                func = node.func
-                name = getattr(func, "id", None) or getattr(func, "attr", None)
-                if name == needle:
-                    return True
-        return False
-
     commit = api_root / "api" / "agent_runtime_commit.py"
     if _has_call(commit, "done_gate"):
         ok("overrun.commit_gate", "runtime commit succeeded 实际调用完成门")
@@ -304,6 +309,42 @@ def check_gateway(api_root: Path) -> None:
         fail("gateway.402", "缺少 402 切断")
 
 
+# ── 6b. OS 隔离（§3.5.2）────────────────────────────────────────
+
+def check_os_isolation(runtime_root: Path) -> None:
+    """降权层必须存在且被接入：privileges 模块 + CLI/沙箱执行点调用 + chown。"""
+    priv = runtime_root / "src" / "sandbox" / "privileges.py"
+    if not priv.exists():
+        fail("isolation.module", "sandbox/privileges.py 缺失")
+        return
+    src = _read(priv)
+    for needle in ("subprocess_privilege_kwargs", "prepare_tree_for_target_user",
+                   "prepare_path_for_target_user"):
+        if needle not in src:
+            fail(f"isolation.{needle}", f"privileges 缺少 {needle}")
+            return
+    ok("isolation.module", "privileges 提供降权与目录归属")
+
+    cli = runtime_root / "src" / "runtime" / "cli_engines.py"
+    # 必须是**调用**（`subprocess_privilege_kwargs()`），不是仅仅 import
+    if _has_call(cli, "subprocess_privilege_kwargs"):
+        ok("isolation.cli", "CLI 引擎子进程降权已接入（实际调用）")
+    else:
+        fail("isolation.cli", "CLI 引擎未实际调用降权（Agent 会以 daemon 权限运行）")
+
+    executor = runtime_root / "src" / "sandbox" / "executor.py"
+    if "_privilege_kwargs()" in _read(executor):
+        ok("isolation.sandbox", "沙箱 DoD 命令降权已接入")
+    else:
+        fail("isolation.sandbox", "沙箱 DoD 命令未接降权")
+
+    workspace = runtime_root / "src" / "runtime" / "workspace.py"
+    if "prepare_path_for_target_user" in _read(workspace):
+        ok("isolation.workspace", "工作区归属随降权调整")
+    else:
+        fail("isolation.workspace", "工作区未 chown（降权后 CLI 会 PermissionError）")
+
+
 # ── 7. 文档存在 ──────────────────────────────────────────────────
 
 def check_doc(root: Path) -> None:
@@ -333,6 +374,7 @@ def main() -> int:
     check_overrun_not_silent(api_root)
     check_usage_consistency(runtime_root, api_root)
     check_gateway(api_root)
+    check_os_isolation(runtime_root)
 
     if args.json:
         print(json.dumps({"ok": not FAILS, "passes": PASSES, "fails": FAILS},

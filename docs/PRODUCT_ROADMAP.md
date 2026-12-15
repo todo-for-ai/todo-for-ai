@@ -824,3 +824,11 @@
 > - ✅ `agent-runtime/scripts/hook_digest.py` 生成 hooks.manifest.json + BUDGET_HOOK_DIGEST
 > - ✅ `scripts/budget_guarantee_e2e.py` 临时实例端到端巡检（observed 五处一致 + metered 网关）
 > - ✅ CI 新增 budget-guarantee job（无 DB/Redis 依赖）并纳入 notify；`test_budget_gate_script.py` 让门禁自身受测试保护
+
+> **进展（2026-12-15 其七）**：enforced 的 OS 隔离（§3.5.2 最后一项）：
+> - ✅ **降权层** `sandbox/privileges.py`：`SANDBOX_RUN_USER`/`GROUP`；asyncio 原生 `user`/`group`/`extra_groups=[]`（清空 root 附带组）；`status()` 未 root/未配置时如实报告，不假装
+> - ✅ **接入点**：CLI 引擎子进程、沙箱 DoD 命令（两处）、工作区创建后 chown（否则降权后 PermissionError）；降权失败 fail-closed
+> - ✅ **闸门权限**：降权启用时 `0755`/`0644`（Agent 可读不可写）；未降权保持 `0700`/`0600`
+> - ✅ **部署**：cli-agents Dockerfile 建 `todo4ai-agent` + root 拥有的 `/app/hooks`；daemon root 启动（setuid 前提），compose 加 `SANDBOX_RUN_USER`
+> - ✅ **真机验证**（root 容器）：`os_isolation_check.py` 7/7——子进程 uid=999、闸门与目录不可写、未配置如实报告；真实 `CLIEngineRunner` 子进程输出「999 / todo4ai-agent」且执行成功
+> - ✅ **门禁**：新增 4 项 `isolation.*`（按调用检查），24/24；三次篡改均被拦；CI 用 root 容器跑隔离检查

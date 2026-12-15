@@ -427,9 +427,30 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
    摘要不一致时**不挂闸门**并记 `_budget_gate_degraded` —— 不假装有硬闸。
    未配置摘要视为「未启用校验」（不影响非 enforced 部署）。
 
-⏳ 待办（部署层，不属于本仓代码）：`enforced` 的 OS 隔离（专用非特权用户
-运行 CLI 子进程 + hook 包目录 root 只读）。需要 systemd/容器层面的用户与权限
-改造，落地时同步私有化部署文档。
+✅ **OS 隔离已落地（2026-12-15）**：
+
+- `agent-runtime/src/sandbox/privileges.py`：`SANDBOX_RUN_USER`/`SANDBOX_RUN_GROUP`
+  配置降权用户；`subprocess_privilege_kwargs()` 返回 asyncio 原生
+  `user`/`group`/`extra_groups=[]`（清空 root 附带组）。非 root / 未配置时
+  **不降权**，`status()` 如实返回 `not_root`/`target_user_not_configured`——
+  不假装已隔离。
+- 接入点：CLI 引擎子进程（`cli_engines.run`）、沙箱 DoD 验证命令
+  （`sandbox/executor.py` 两处）全部降权。**降权失败即子进程启动失败
+  （fail-closed）**，绝不以 daemon 权限顶替。
+- 闸门目录权限：降权启用时 `0755`/文件 `0644`（Agent 可读、**不可写**），
+  未降权保持 `0700`/`0600`。
+- 部署：`runtimes/cli-agents/Dockerfile` 创建 `todo4ai-agent` 用户并把
+  `budget_gate.py` 复制到 root 拥有的 `/app/hooks`；daemon 以 root 启动
+  （setuid 前提），每个子进程降权。compose 增加 `SANDBOX_RUN_USER`。
+- 真机验证：`scripts/os_isolation_check.py` 在 root 容器中跑 7 项——
+  子进程真实 uid=999、Agent 用户可读不可写闸门文件与目录、未配置时如实报告。
+  已接入 CI `budget-guarantee` job（root 容器执行，非 root 环境 SKIP）。
+- **工作区归属**：降权后 CLI 在工作区里读写，工作区/仓库副本必须 chown 给
+  目标用户（否则 PermissionError）；`prepare_tree_for_target_user` 负责。
+- 门禁：`isolation.{module,cli,sandbox,workspace}` 四项按**调用**检查，
+  拆掉任一接入点即 FAIL（已用撤销 `subprocess_privilege_kwargs()` 调用验证）。
+
+**§3.5.2 全部完成**（metered 网关 + enforced OS 隔离 + observed 问责）。
 
 ### P5：保证机制的回归门禁（防止愿景随时间失守）
 
