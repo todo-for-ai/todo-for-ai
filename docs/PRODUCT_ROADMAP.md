@@ -811,3 +811,9 @@
 > - ✅ **真机验证**（假上游）：第一次 200 并记账 1800+200=2000（cache 5000 单列）；同凭据第二次 402 `budget_exceeded`（未接触上游）
 > - ⏳ 待办：enforced 的 OS 隔离（专用用户/只读 hook/SHA-256）；网关熔断
 > - ✅ 验证：网关专项 17 例；services/models 673 passed（唯一失败为既有 SECRET_ENCRYPTION_KEY 环境缺失）
+
+> **进展（2026-12-15 其五）**：网关熔断 + enforced 完整性校验（P4 收尾）：
+> - ✅ **熔断**：连续 3 次上游故障后 30s 快速失败（503 `gateway_breaker_open`），成功即复位；status 暴露 `breaker_open`
+> - ✅ **enforced 完整性**：`verify_integrity` 与 `BUDGET_HOOK_DIGEST` 比对 SHA-256；摘要不一致时不挂闸门并记 `_budget_gate_degraded`（不假装有硬闸）
+> - ⏳ 遗留（部署层）：enforced 的 OS 隔离（专用用户 + 只读 hook 目录），需 systemd/容器层改造
+> - ✅ 验证：网关 21 例、budget_gate 15 例；api-server services/models 678 passed；改动文件单跑全绿

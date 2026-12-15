@@ -419,8 +419,17 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
 5. ✅ 真机验证（假上游）：第一次转发 200 并记账 1800+200=2000（cache 5000 单列）；
    同凭据第二次 **402 `budget_exceeded`**（未接触上游）。
 
-⏳ 待办：`enforced` 的 OS 隔离（专用用户 + 只读 hook 包 + SHA-256 校验）；
-网关熔断（连续上游故障后短期直接 503 快速失败，避免每个请求等超时）。
+6. ✅ **网关熔断**（`55fad9b`）：连续 3 次上游故障后 30 秒快速失败
+   （503 `gateway_breaker_open`），成功即复位；`status` 端点暴露 `breaker_open`。
+   这是可用性保护——上游挂掉时不该让每个请求都等满超时。
+7. ✅ **enforced 完整性校验**（`f054ecc`）：`budget_gate.verify_integrity`
+   与 `BUDGET_HOOK_DIGEST` 比对 SHA-256；`payload.enforcement=enforced` 且
+   摘要不一致时**不挂闸门**并记 `_budget_gate_degraded` —— 不假装有硬闸。
+   未配置摘要视为「未启用校验」（不影响非 enforced 部署）。
+
+⏳ 待办（部署层，不属于本仓代码）：`enforced` 的 OS 隔离（专用非特权用户
+运行 CLI 子进程 + hook 包目录 root 只读）。需要 systemd/容器层面的用户与权限
+改造，落地时同步私有化部署文档。
 
 ### P5：保证机制的回归门禁（防止愿景随时间失守）
 
