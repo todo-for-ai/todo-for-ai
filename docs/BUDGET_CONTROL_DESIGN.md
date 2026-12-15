@@ -371,12 +371,20 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
 
 ### P3：作用域预算对 runtime 生效 + 治理
 
-- `budget_service.get_usage`：`duration_minutes` 改为 `agent_task_attempts` 聚合；
-  `tokens` 改为 `llm_call_metrics`（按 agent/workspace 归属），保留 `ai_request_logs`
-  作为平台内调用口径；
-- `on_overrun=ask` 审批回调「追加额度 → 重派发」；
-- 看板：预算超支次数、平均 usage_ratio、未达下限率（接入 Step 1 的护栏指标
-  「0 静默超支」）。
+**已完成（2026-12-15，api-server `c4d7245` / webpage `7063522`）**：
+
+- ✅ `budget_service.get_usage` 口径切换：`tokens`/`cost_usd`/`num_turns` 改为
+  `llm_call_metrics` 聚合（workspace/agent 按归属、project 按任务集合），并叠加
+  平台内 `ai_request_logs`；`duration_minutes` 叠加 `agent_task_attempts`
+  （陈旧 ACTIVE 行不计，防假超支）。
+- ✅ `Budget.RESOURCES` 扩展 `cost_usd` / `num_turns`；成本预算存储用「分」、
+  API 面用美元（修复 0.15 被 int 截断成 0 的缺陷）；`llm_call_metrics.num_turns`
+  新列 + 迁移 000040。
+- ✅ 前端预算配额 Tab 新增成本/回合数资源，成本上限支持 2 位小数。
+- ✅ 真机验证：workspace token 预算 20,000，两次真实 Claude Code 累计 38,271
+  tokens 后第三个任务 `pull` 返回 `budget_block`；cost 预算 0.15 按 0.163 触发。
+- ⏳ 待办：`on_overrun=ask` 审批回调「追加额度 → 重派发」；看板指标
+  （超支次数 / 平均 usage_ratio / 未达下限率）。
 
 ### P4：`metered` 网关 + 强制等级全链路（把「保证」做实）
 

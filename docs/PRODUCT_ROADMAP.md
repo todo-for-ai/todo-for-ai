@@ -787,3 +787,11 @@
 > - ✅ **派发门**：超支且 stop/ask 的任务不再重派（修复 failed→REVIEW→重领的无限烧预算）
 > - ✅ **顺修**：陈旧 ACTIVE attempt 按 now 计时导致的 30 秒假超支；CLI 超时 `FIRST_COMPLETED` 竞态把正常退出误判 ENGINE_TIMEOUT；健康端口硬编码 8080 导致 daemon 静默自退；成功分支丢 usage 导致完成门看到 0 用量
 > - ✅ 验证：api-server services/models 636 passed + api 2095 passed；runtime 单文件全绿（新增 budget_gate 11、超时 2、回报 9）；前端 400 tests + tsc + build；MCP 137 tests + build；**真机端到端**：真实 Claude Code 超小预算任务 → hook/commit 门拦截 → 429/409 → 审批事件落库 → ack 后 DONE
+
+> **进展（2026-12-15 其二）**：作用域预算对 runtime 生效（P3 / G5）：
+> - ✅ **缺口**：`tokens` 只读平台内 `ai_request_logs`、`duration_minutes` 只读 `agent_runs`——runtime 引擎消耗（`llm_call_metrics`）与 pull 建的 `agent_task_attempts` 都看不到，作用域预算对 runtime **永不触发**
+> - ✅ **口径切换**：tokens/cost_usd/num_turns → `llm_call_metrics`（workspace/agent 按归属、project 按任务集合）+ 平台内口径叠加；时长 → attempts + agent_runs（陈旧 ACTIVE 行不计）
+> - ✅ **资源扩展**：`Budget.RESOURCES` 增 `cost_usd` / `num_turns`；成本存「分」、API 面美元（修 0.15 被整数截断成 0）；`llm_call_metrics.num_turns` 列 + 迁移 000040
+> - ✅ **前端**：预算配额 Tab 新增成本/回合数资源，成本上限支持小数
+> - ✅ **真机验证**：workspace token 预算 20000，两次真实 Claude Code 累计 38271 tokens → 第三个任务 pull 返回 `budget_block`（used=38271/20000）；cost 预算 0.15 按 0.163 触发
+> - ✅ 验证：services/models 648 passed；预算相关 177 passed；前端 400 tests + tsc
