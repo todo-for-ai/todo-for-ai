@@ -400,3 +400,6 @@ uploads/
 static/uploads/
 media/
 gui-test-screenshots/
+
+# 部署入口地址（含内网/公网地址，不入库）
+server-url.txt
