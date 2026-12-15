@@ -12,13 +12,16 @@ ARG VITE_APP_VERSION="1.0.0"
 # ================================
 FROM node:${NODE_VERSION}-alpine AS frontend-builder
 
+# npm 国内源（空则用官方源）
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+
 WORKDIR /app/todo-for-ai-webpage
 
 # 复制前端package文件
 COPY todo-for-ai-webpage/package*.json ./
 
 # 安装依赖
-RUN npm ci
+RUN if [ -n "${NPM_REGISTRY:-}" ]; then npm ci --registry="$NPM_REGISTRY"; else npm ci; fi
 
 # 复制前端源代码
 COPY todo-for-ai-webpage/ ./
@@ -58,7 +61,7 @@ ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 # 安装系统依赖
 RUN set -eux; \
-    if [ -n "$APT_MIRROR" ]; then \
+    if [ -n "${APT_MIRROR:-}" ]; then \
         for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
             [ -f "$f" ] || continue; \
             sed -i -E "s#(deb\.debian\.org|deb\.security\.debian\.org)#${APT_MIRROR}#g" "$f" || true; \
@@ -83,13 +86,22 @@ WORKDIR /app
 
 # 复制后端代码和依赖
 COPY todo-for-ai-api-server/requirements.txt .
-# pip 重试参数：国内镜像偶发 BrokenPipe，默认重试次数不够
-RUN if [ -n "$PIP_INDEX_URL" ]; then \
-        pip install --no-cache-dir --timeout 120 --retries 10 \
-            -i "$PIP_INDEX_URL" -r requirements.txt; \
-    else \
-        pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt; \
-    fi
+# pip 安装：国内镜像偶发下载损坏（空文件哈希不符），用 --prefer-binary 拿 wheel
+# 避免源码编译；失败自动重试整轮（最多 3 次）。
+RUN set -eux; \
+    ok=0; \
+    for attempt in 1 2 3; do \
+        if [ -n "${PIP_INDEX_URL:-}" ]; then \
+            pip install --timeout 120 --retries 10 --prefer-binary \
+                -i "$PIP_INDEX_URL" -r requirements.txt && ok=1 && break; \
+        else \
+            pip install --timeout 120 --retries 10 --prefer-binary \
+                -r requirements.txt && ok=1 && break; \
+        fi; \
+        echo "pip 第 $attempt 次失败，清理缓存后重试"; \
+        pip cache purge || true; sleep 5; \
+    done; \
+    [ "$ok" = "1" ] || exit 1
 
 # 复制后端代码，排除敏感文件
 COPY todo-for-ai-api-server/*.py ./
