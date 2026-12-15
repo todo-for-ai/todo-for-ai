@@ -71,6 +71,33 @@
 }
 ```
 
+### ⚠️ 不要把令牌写在 `args` 里
+
+上面的示例通过 `--api-token` 传令牌；实测这会**出现在 `ps -ef` 的输出里**，
+同机其他用户或任何日志收集器都能看到。推荐一律用 `env`（或系统环境变量）：
+
+```json
+{
+  "mcpServers": {
+    "todo-for-ai": {
+      "command": "npx",
+      "args": ["-y", "@todo-for-ai/mcp"],
+      "env": {
+        "TODO_API_TOKEN": "your-api-token-here",
+        "TODO_API_BASE_URL": "http://YOUR_DOMAIN:50110/todo-for-ai/api/v1",
+        "TODO_MCP_TOOLSET": "standard"
+      }
+    }
+  }
+}
+```
+
+`TODO_MCP_TOOLSET` 控制工具面：`core`（25）/ `standard`（47）/ `all`（275）。
+工具面越大，模型选错工具的概率越高，建议先用 `standard`。
+
+客户端专用配置（Claude Code / Codex / Cursor）见
+[`AI_CLIENT_INTEGRATION.md`](AI_CLIENT_INTEGRATION.md)。
+
 ### 方法3：环境变量配置
 
 设置系统环境变量：

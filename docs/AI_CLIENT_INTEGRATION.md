@@ -4,7 +4,7 @@
 > `npx @todo-for-ai/mcp` 当子进程拉起即可，**不要**给一个 URL 让它连——HTTP
 > 传输代码存在但未启用。
 >
-> 已验证：`initialize` → `tools/list` 在 stdio 下正常返回（默认 core 21 个工具）。
+> 已验证：`initialize` → `tools/list` 在 stdio 下正常返回（默认 core 25 个工具）。
 
 ---
 
@@ -33,7 +33,7 @@ claude mcp add todo-for-ai \
 
 - `--env` 可重复，值按需替换；
 - `TODO_MCP_TOOLSET` 控制暴露多少工具：`core`（21，任务执行闭环 + 站点联邦派活）/
-  `standard`（42，加工作流与编排）/ `all`（全部 271 个）。**建议先用 standard**，
+  `standard`（47，加工作流与编排）/ `all`（全部 275 个）。**建议先用 standard**，
   工具面太大反而会降低模型选对工具的概率。
 - 想看当前项目可见的工具：`claude mcp list`，或在会话里让 Claude 调 `list_my_tasks`。
 
