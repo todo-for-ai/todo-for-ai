@@ -795,3 +795,10 @@
 > - ✅ **前端**：预算配额 Tab 新增成本/回合数资源，成本上限支持小数
 > - ✅ **真机验证**：workspace token 预算 20000，两次真实 Claude Code 累计 38271 tokens → 第三个任务 pull 返回 `budget_block`（used=38271/20000）；cost 预算 0.15 按 0.163 触发
 > - ✅ 验证：services/models 648 passed；预算相关 177 passed；前端 400 tests + tsc
+
+> **进展（2026-12-15 其三）**：预算审批闭环 + 治理指标（P3 收口）：
+> - ✅ **审批裁决**：`POST /workspaces/<id>/budget-approvals/<interaction_id>/decide`——approved 追加额度（上限抬到已用+增量或清空）并恢复 TODO 重派发，rejected 保持暂停；写 interaction_approval 退出 pending；幂等不重复追加；审计 `budget.approval_*`
+> - ✅ **治理指标**：`GET /workspaces/<id>/budgets/metrics`——设置预算任务数、超支/未达下限数、平均 usage_ratio、强制等级分布（含 degraded 计数）
+> - ✅ **前端**：组织预算配额 Tab 新增「待审批的预算超支」（追加额度 / 拒绝）
+> - ✅ **真机验证**：超支任务进 pending → 批准追加 10000 → 上限 100→15000、overrun=false、pending 清空、任务回 TODO
+> - ✅ 验证：预算专项 65 passed；services/models 655 passed（2 失败为既有环境变量/并行问题）；前端 400 tests + tsc + build

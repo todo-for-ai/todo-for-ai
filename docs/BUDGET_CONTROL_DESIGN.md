@@ -383,8 +383,19 @@ Claude Code 通过 MCP 跑一个带预算任务，hook 拒绝后如实上报。
 - ✅ 前端预算配额 Tab 新增成本/回合数资源，成本上限支持 2 位小数。
 - ✅ 真机验证：workspace token 预算 20,000，两次真实 Claude Code 累计 38,271
   tokens 后第三个任务 `pull` 返回 `budget_block`；cost 预算 0.15 按 0.163 触发。
-- ⏳ 待办：`on_overrun=ask` 审批回调「追加额度 → 重派发」；看板指标
-  （超支次数 / 平均 usage_ratio / 未达下限率）。
+- ✅ **审批闭环**（`08bc7c8` / `e6fe063`）：
+  `POST /workspaces/<id>/budget-approvals/<interaction_id>/decide` ——
+  `approved` 追加额度（上限抬到「已用+增量」或清空）并把任务恢复 TODO 重新派发，
+  `rejected` 保持暂停；写 `interaction_approval` 使超支退出 pending 队列；
+  幂等（重复裁决不重复追加）；审计 `budget.approval_*`。前端预算配额 Tab 新增
+  「待审批的预算超支」区块（追加额度 / 拒绝）。
+- ✅ **治理指标**：`GET /workspaces/<id>/budgets/metrics` —— 设置预算任务数、
+  超支/未达下限数、平均 tokens 用量比、强制等级分布（含 `degraded` 计数，
+  护栏「0 静默超支」的观测面）。
+- ✅ 真机验证（审批）：超支任务进 pending → 批准追加 10,000 → 上限 100→15,000、
+  `overrun=false`、pending 清空、任务回 TODO。
+
+**P3 全部完成**，无遗留项。
 
 ### P4：`metered` 网关 + 强制等级全链路（把「保证」做实）
 
