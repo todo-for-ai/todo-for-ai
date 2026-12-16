@@ -76,6 +76,7 @@ This project uses Git Submodule architecture, splitting different modules into i
 ## 📚 Architecture & Specs
 
 - [Agent Platform Spec v1.0](docs/AGENT_PLATFORM_SPEC.md)
+- [Personal Agent 现状与架构取舍](docs/PERSONAL_AGENT.md)
 - [API Documentation](docs/API.md)
 - [Database Design](docs/database-design.md)
 - [AI client integration (Claude Code / Codex / Cursor)](docs/AI_CLIENT_INTEGRATION.md)
