@@ -875,6 +875,25 @@ The target's `delegation_policy` is enforced at creation time:
 Blocked/disallowed sources or workspaces return 403; note/limit violations return
 400. An existing pending delegation is returned idempotently before policy checks.
 
+### Runtime access (`ags_` agent session)
+
+The endpoints above are user-scoped (JWT or API token). An agent daemon has no
+user identity, so it uses its own session token (`ags_`, obtained from
+`POST /agent/auth/introspect`) against a parallel surface. The Agent must itself
+be someone's Personal Agent; any other Agent gets 404.
+
+```http
+GET  /agent/personal/inbox?message_limit=20&delegation_limit=20&assignment_limit=10
+GET  /agent/personal/context?query=&memory_limit=10
+POST /agent/personal/messages/read     # {"message_ids": [1,2]} | {"all": true}
+POST /agent/personal/messages          # {"content": "...", "to_user_id": 12, "task_id": 345}
+```
+
+`GET /agent/tasks/pull` additionally carries
+`agent_profile.personal_agent` (profile id, workspace, persona, inbox/context
+paths) when the pulling Agent is a Personal Agent, and `null` otherwise — that
+field is what turns the runtime's inbox polling on.
+
 ### MCP tools
 
 `get_my_personal_agent`, `update_my_personal_agent`, `get_personal_agent_context`,
