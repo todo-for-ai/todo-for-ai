@@ -83,8 +83,9 @@ FROM python-base
 
 WORKDIR /app
 
-# 复制后端代码和依赖
+# 复制后端代码和依赖（含 vendored 的 personal-agent wheel）
 COPY todo-for-ai-api-server/requirements.txt .
+COPY todo-for-ai-api-server/vendor/ ./vendor/
 # pip 安装：国内镜像偶发下载损坏（空文件哈希不符），用 --prefer-binary 拿 wheel
 # 避免源码编译；失败自动重试整轮（最多 3 次）。
 RUN set -eux; \
