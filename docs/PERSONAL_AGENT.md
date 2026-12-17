@@ -1,7 +1,8 @@
 # Personal Agent（个人代理）现状与架构取舍
 
-> 评审日期：2026-12-16 · 运行时接入：2026-12-17
-> 相关提交：后端 `c6ccf38`、前端 `c775d38`；运行时接入见下文 §7
+> 评审日期：2026-12-16 · 运行时接入：2026-12-17 · 独立仓库/接口化：2026-12-17
+> 相关提交：后端 `c6ccf38`、前端 `c775d38`；运行时接入见 §7；
+> 独立包与接口契约见 §8（实现已迁出至 `todo-for-ai/personal-agent`）
 
 平台为每个用户提供一个 Personal Agent：它是 owner 的私人执行体，持有个人人格与偏好记忆，
 可代表 owner 与其他用户的 Personal Agent 协作（私信、任务委托）。本文记录它的实际成熟度、
@@ -24,9 +25,11 @@
 
 | 层 | 位置 | 规模 |
 |---|---|---|
-| 数据模型 | `models/personal_agent.py` + 2 个迁移 | 232 行 |
-| 服务层 | `services/personal_agent.py`、`_delegations`、`_messages`、`_inbox`、`_errors` | 1 156 行 |
-| HTTP 端点（用户视角） | `api/agents/personal.py` | 532 行 / 17 端点 |
+| 数据模型（宿主 ORM 契约） | `models/personal_agent.py` + 2 个迁移 | 232 行 |
+| **接口契约 + 默认实现** | **独立仓库 `todo-for-ai/personal-agent`**（`contracts` / `registry` / `memory` / `remote` / `platform`） | 约 2 000 行 |
+| 宿主适配 | `api/personal_agent_host.py`（绑定 ORM/记忆、认证映射、SSE/审计 hooks） | 约 130 行 |
+| 兼容薄壳 | `services/personal_agent*.py`（旧 `pa.*` 调用面转发） | 约 200 行 |
+| HTTP 端点（用户视角） | `api/agents/personal.py` | 17 端点（`unified_auth_required`） |
 | HTTP 端点（运行时视角） | `api/agent_personal_runtime.py` | 4 端点（`ags_` 会话鉴权） |
 | 前端 | `todo-for-ai-webpage/src/api/personalAgent.ts` + `pages/PersonalAgent.tsx` + `pages/personal-agent/*` | 1 822 行 |
 | MCP | `todo-for-ai-mcp/src/api-client/personal-methods.ts` + `handlers/personal-handlers.ts` | 471 行 / 15 工具 |
@@ -57,7 +60,12 @@
 
 > 2026-12-17 更新：agent-runtime 已接入个人代理收件箱与上下文注入，见 §7。
 
-## 4. 是否拆成独立 GitHub 仓库
+## 4. ~~是否拆成独立 GitHub 仓库~~ 已拆（2026-12-17，见 §8）
+
+> 原结论「不拆」已被推翻：拆法不是「按文件拆」，而是**接口契约 + 多实现**。
+> 平台内的业务规则、表结构原样不动，抽走的是「能力面」。详见 §8。
+
+<details><summary>原始论证（保留作历史）</summary>
 
 **结论：不拆。** 拆仓的价值来自独立发版节奏、独立生命周期与独立团队边界，逐条对照后当前都不成立：
 
@@ -73,6 +81,8 @@
    这条只算部分成立；
 2. 出现独立生命周期需求（自己的数据库 / 部署单元 / 发版节奏）——此时按**独立服务**切，而非按文件切；
 3. 对外发布为独立产品，不再依赖平台的认证、任务与记忆模型。
+
+</details>
 
 ## 5. 建议的下一步
 
@@ -134,3 +144,60 @@ daemon 日志     personal_agent.identity profile_id=1 / inbox unread=1
 回写已读         msg read_at 与 task completed 同一秒；第二轮任务只注入新私信，不重放已读的
 普通 Agent      0 次个人代理请求，prompt 无个人代理段落
 ```
+
+## 8. 独立仓库与接口化（2026-12-17）
+
+**位置**：`todo-for-ai/personal-agent`（新建独立仓库；平台内源码包名 `personal_agent`）。
+
+**拆法**：不是把 `services/personal_agent*.py` 原样搬走，而是把「个人代理能力」
+抽象成接口，平台实现作为其中一种：
+
+```
+src/personal_agent/
+├── contracts.py   零框架依赖的数据契约 + PersonalAgentService Protocol
+├── registry.py    按名字装配实现：platform / remote / 自定义
+├── memory.py      内存实现（兼作契约探针）
+├── remote.py      独立 HTTP 服务客户端（把实现换成独立部署的服务）
+└── platform/      Flask + SQLAlchemy 宿主适配（默认实现）
+```
+
+| 实现 | 依赖 | 数据 | 用途 |
+|---|---|---|---|
+| `platform` | Flask + SQLAlchemy | 宿主 ORM 直连，**零迁移** | 本平台（默认） |
+| `remote` | requests | 远端自持（自己的表与迁移） | 将来独立部署 |
+| `memory` | 无 | 进程内 | 测试/demo/契约对拍 |
+| 自定义 | 任意 | 任意 | 别的产品形态 |
+
+**平台侧变化**：
+
+- 实现逻辑全部移入独立包；`services/personal_agent*.py` 退化为兼容薄壳（旧
+  `from services import personal_agent as pa` 仍可用）；
+- `api/personal_agent_host.py` 负责绑定（`bind(db, models, memory_store)`）、
+  认证上下文（用户 JWT → `CallerContext`；agent 会话 → owner）、SSE/审计 hooks、
+  契约错误 → `ApiResponse` 形状；
+- `api/agents/personal.py` / `api/agent_personal_runtime.py` 只保留路由与报文形状；
+- `requirements.txt` 增加 `personal-agent>=0.1.0,<0.2`（本地联调可 `pip install -e`）。
+
+**契约要点**（完整见独立仓库 `docs/CONTRACT.md`）：
+
+- 所有跨层数据都是 dataclass（`AgentIdentity` / `Message` / `Delegation` /
+  `ContextBundle` / `InboxBundle` …），带 `to_dict()`；
+- 统一错误类型 `PersonalAgentError(code)`，错误码稳定映射到 HTTP；
+- owner 由实现决定，鉴权方式属于宿主/实现，不属于契约；
+- 新实现只需满足 `PersonalAgentService` Protocol；`memory.py` 是契约探针。
+
+**验证证据（迁移当日）**：
+
+```
+独立包测试          45 passed   （契约/内存/remote/HTTP 形状/平台实现/兜底记忆）
+个人代理用户 API    24 passed   （tests/unit/api/test_personal_agent_api.py）
+运行时个人代理 API  12 passed   （tests/unit/api/test_agent_personal_runtime_api.py）
+示例               in_memory_demo / flask_platform_demo 均跑通
+架构审计           无新增分层违规（宿主适配放在 api 层，services 不 import api）
+```
+
+**遗留**：
+
+- 独立仓库尚未推送远端（本地已提交首个 commit）；
+- `remote` 实现已就绪但未在生产接入；接独立服务时先把它自己的表/迁移落地；
+- 前端/MCP 仍是 HTTP 客户端，不需要改动（路径与报文完全兼容）。
