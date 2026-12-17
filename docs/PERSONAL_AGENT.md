@@ -214,6 +214,9 @@ Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让�
 
 - **入口**：前端一级菜单「助手」→ `/personal-agent/chat`；左侧会话线程
   （普通对话 / 按任务 / 每日提醒），右侧气泡 + 工具轨迹（悬浮看结果与错误）。
+- **流式（v0.2.1）**：`POST /agents/personal/chat/stream` 边走边说——正文逐字、
+  思考摘要折叠可看（流式中显示「正在思考…」）、工具先以 pending 出现再回填结果。
+  流式开工前同样过限流/预算护栏，不绕开预算。
 - **架构**：契约与领域逻辑在独立包 `personal-agent` v0.2
   （`contracts_chat.py` + `platform/chat_service.py`）；本仓库只做三件适配：
   LLM 端口（`api/personal_agent_chat_host.py`：走平台自带模型，同一套限流/
@@ -225,8 +228,8 @@ Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让�
 ## 验证证据（2026-12-18 实测）
 
 ```
-独立包测试                 57 passed
-宿主个人代理 API           46 passed（用户 24 + 运行时 12 + 对话 10）
+独立包测试                 62 passed
+宿主个人代理 API           49 passed（用户 24 + 运行时 12 + 对话 13）
 AI/记忆/设置相关回归       174 passed
 前端 vitest               402/404（2 例为全量并发超时，单跑均通过）
 前端生产构建               ✓ built（tsc + vite）
@@ -240,13 +243,16 @@ AI/记忆/设置相关回归       174 passed
 
 `gh repo view` 证实 `todo-for-ai/personal-agent` 远端**尚不存在**，原来的
 `git+https://…@v0.2.0` 引用会让镜像构建与干净环境 `pip install` 直接失败。
-现改为仓库内 vendored wheel：`todo-for-ai-api-server/vendor/personal_agent-0.2.0-py3-none-any.whl`，
+现改为仓库内 vendored wheel：`todo-for-ai-api-server/vendor/personal_agent-0.2.1-py3-none-any.whl`，
 `requirements.txt` 用裸相对路径，两个 Dockerfile 都 `COPY vendor/ → /app/vendor`。
-升级流程：包仓库打 tag → `pip wheel --no-deps -w vendor` → 提交新 wheel。
+升级流程：包仓库打 tag → `pip wheel --no-deps -w vendor` → 提交新 wheel 并同步
+requirements 的文件名（装好后要 force-reinstall，否则 site-packages 里还是旧版；
+本轮踩过：端点报 `has no attribute stream_reply`）。
 
 ## 剩余缺口
 
 - 包仓库仍无远端，wheel 只能手工重建；`remote` 实现仍未生产接入；
+- 流式路径的 token 用量暂未写入 `ai_request_logs`（预算护栏能拦，但不记账）；
 - 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
 - 还没有 MCP 工具面、语音与多模态附件；任务「删除/对外发送」类不可逆动作
   只有提示词层面的确认约束。
