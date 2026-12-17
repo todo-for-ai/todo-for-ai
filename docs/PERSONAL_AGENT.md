@@ -201,3 +201,51 @@ src/personal_agent/
 - 独立仓库尚未推送远端（本地已提交首个 commit）；
 - `remote` 实现已就绪但未在生产接入；接独立服务时先把它自己的表/迁移落地；
 - 前端/MCP 仍是 HTTP 客户端，不需要改动（路径与报文完全兼容）。
+
+---
+
+# v0.2：从「协作骨架」到「助手」（2026-12-18）
+
+v0.1 的个人代理会协调、会收发私信，但不能跟 owner 说话。v0.2 按
+Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让话能变成动作。
+
+## 形态
+
+- **入口**：前端一级菜单「助手」→ `/personal-agent/chat`；左侧会话线程
+  （普通对话 / 按任务 / 每日提醒），右侧气泡 + 工具轨迹（悬浮看结果与错误）。
+- **架构**：契约与领域逻辑在独立包 `personal-agent` v0.2
+  （`contracts_chat.py` + `platform/chat_service.py`）；本仓库只做三件适配：
+  LLM 端口（`api/personal_agent_chat_host.py`：走平台自带模型，同一套限流/
+  预算/审计）、工具宿主（建/改/列任务 + 服务器时间 + 收件箱/记忆）、SSE 推送。
+- **具体行为**：先落库再调模型（模型故障时助手消息 `status=failed` 留原因）；
+  工具循环最多 4 轮且全程留痕；digest 把收件箱要点整理成一条助手消息，
+  同日同摘要去重；后调度器（`PERSONAL_AGENT_DIGEST_INTERVAL`，默认关闭）。
+
+## 验证证据（2026-12-18 实测）
+
+```
+独立包测试                 57 passed
+宿主个人代理 API           46 passed（用户 24 + 运行时 12 + 对话 10）
+AI/记忆/设置相关回归       174 passed
+前端 vitest               402/404（2 例为全量并发超时，单跑均通过）
+前端生产构建               ✓ built（tsc + vite）
+真浏览器页面冒烟           11/11 页无崩溃（含新聊天页）
+真实模型 E2E               浏览器发话 → current_time/update_task/list_my_tasks/
+                          create_task → 数据库落库 → 页面显示工具标签与回复
+冷启动（无 PYTHONPATH）     建组织/项目 → provision → 真实对话 → digest 自动推送
+```
+
+## 依赖方式变更（重要）
+
+`gh repo view` 证实 `todo-for-ai/personal-agent` 远端**尚不存在**，原来的
+`git+https://…@v0.2.0` 引用会让镜像构建与干净环境 `pip install` 直接失败。
+现改为仓库内 vendored wheel：`todo-for-ai-api-server/vendor/personal_agent-0.2.0-py3-none-any.whl`，
+`requirements.txt` 用裸相对路径，两个 Dockerfile 都 `COPY vendor/ → /app/vendor`。
+升级流程：包仓库打 tag → `pip wheel --no-deps -w vendor` → 提交新 wheel。
+
+## 剩余缺口
+
+- 包仓库仍无远端，wheel 只能手工重建；`remote` 实现仍未生产接入；
+- 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
+- 还没有 MCP 工具面、语音与多模态附件；任务「删除/对外发送」类不可逆动作
+  只有提示词层面的确认约束。
