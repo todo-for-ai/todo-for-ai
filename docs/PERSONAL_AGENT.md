@@ -176,7 +176,8 @@ src/personal_agent/
   认证上下文（用户 JWT → `CallerContext`；agent 会话 → owner）、SSE/审计 hooks、
   契约错误 → `ApiResponse` 形状；
 - `api/agents/personal.py` / `api/agent_personal_runtime.py` 只保留路由与报文形状；
-- `requirements.txt` 增加 `personal-agent>=0.1.0,<0.2`（本地联调可 `pip install -e`）。
+- `requirements.txt` 引入 `personal-agent`（v0.1 时代为 git 引用；v0.2 起改为
+  仓库内 vendored wheel，见下文「依赖方式变更」）。
 
 **契约要点**（完整见独立仓库 `docs/CONTRACT.md`）：
 
@@ -198,7 +199,7 @@ src/personal_agent/
 
 **遗留**：
 
-- 独立仓库尚未推送远端（本地已提交首个 commit）；
+- 独立仓库尚未推送远端（本地已提交；v0.2 起宿主改用 vendored wheel）；
 - `remote` 实现已就绪但未在生产接入；接独立服务时先把它自己的表/迁移落地；
 - 前端/MCP 仍是 HTTP 客户端，不需要改动（路径与报文完全兼容）。
 
