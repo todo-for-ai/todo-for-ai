@@ -210,6 +210,23 @@ src/personal_agent/
 v0.1 的个人代理会协调、会收发私信，但不能跟 owner 说话。v0.2 按
 Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让话能变成动作。
 
+## 名字与独立客户端（Nova，2026-12-18）
+
+个人助手有了自己的名字：**Nova**。它有一个独立的 Rust 仓库
+`~/github/todo-for-ai/nova`（尚未推远端），提供 **CLI** 与 **GUI** 两种形态
+（对应 Claude Code CLI / Desktop 的产品思路）：
+
+| 形态 | 二进制 | 说明 |
+|---|---|---|
+| CLI | `nova` | 终端 REPL：逐字流式、思考折叠、工具轨迹、`/` 命令 |
+| GUI | `nova-gui` | Tauri 桌面窗口，单文件零外部依赖 UI |
+
+两种形态共享 `nova-core`：API 客户端、字节级 SSE 解析、数据模型都是同一份
+Rust 代码，只有呈现不同。
+
+实测：release CLI 7.1MB / GUI 14MB；CLI 冷启动 <1ms；SSE 解析 172 MB/s、
+218 万帧/秒（64 字节最坏分包）。
+
 ## 形态
 
 - **入口**：前端一级菜单「助手」→ `/personal-agent/chat`；左侧会话线程
@@ -254,8 +271,10 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
 ## 剩余缺口
 
 - 包仓库仍无远端，wheel 只能手工重建；`remote` 实现仍未生产接入；
-- 流式用量已同步写入 `ai_request_logs`（`PlatformLLMPort.stream` 收尾时记，
-  usage 同时透传给包内循环填消息 token）；提醒调度仍是单进程；
+- 流式用量写进审计缓冲（批量落库，不占额外连接）；
+- 连接池已从 `size=5/overflow=0` 上调到 `20/20`（可用 `SQLALCHEMY_POOL_SIZE`
+  / `SQLALCHEMY_MAX_OVERFLOW` 覆盖）：此前任何并发 >5 的请求都会 500；
+- 提醒与 digest 调度仍是单进程；
 - 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
 - 还没有 MCP 工具面、语音与多模态附件；任务「删除/对外发送」类不可逆动作
   只有提示词层面的确认约束。
