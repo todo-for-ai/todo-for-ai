@@ -212,8 +212,9 @@ Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让�
 
 ## 名字与独立客户端（Nova，2026-12-18）
 
-个人助手有了自己的名字：**Nova**。它有一个独立的 Rust 仓库
-`~/github/todo-for-ai/nova`（尚未推远端），提供 **CLI** 与 **GUI** 两种形态
+个人助手有了自己的名字：**Nova**。它有独立的 Rust 仓库
+`todo-for-ai/nova`（`https://github.com/todo-for-ai/nova`，私有），提供
+**CLI** 与 **GUI** 两种形态
 （对应 Claude Code CLI / Desktop 的产品思路）：
 
 | 形态 | 二进制 | 说明 |
