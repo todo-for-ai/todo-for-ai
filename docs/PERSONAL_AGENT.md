@@ -259,6 +259,11 @@ AI/记忆/设置相关回归       174 passed
 冷启动（无 PYTHONPATH）     建组织/项目 → provision → 真实对话 → digest 自动推送
 ```
 
+## 仓库位置
+
+`personal-agent` 独立仓库已推远端：`https://github.com/todo-for-ai/personal-agent`
+（私有，默认分支 `main`，tag `v0.2.1` 指向 `d6a4945`）。
+
 ## 依赖方式变更（重要）
 
 `gh repo view` 证实 `todo-for-ai/personal-agent` 远端**尚不存在**，原来的
