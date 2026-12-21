@@ -277,6 +277,10 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
 ## 剩余缺口
 
 - 包仓库仍无远端，wheel 只能手工重建；`remote` 实现仍未生产接入；
+- **JWT refresh token 修复（2026-12-21）**：flask-jwt-extended ≥4.6 要求 `sub` 为
+  字符串，平台此前用 int 签发，导致 `/auth/refresh` 恒 401——**全平台令牌续期失效**。
+  已在 `JWTManager` 注册 `user_identity_loader` 统一转 str；Nova 客户端据此实现
+  自动续期（过期后自助换新并落盘）。
 - 流式用量写进审计缓冲（批量落库，不占额外连接）；
 - 连接池已从 `size=5/overflow=0` 上调到 `20/20`（可用 `SQLALCHEMY_POOL_SIZE`
   / `SQLALCHEMY_MAX_OVERFLOW` 覆盖）：此前任何并发 >5 的请求都会 500；
