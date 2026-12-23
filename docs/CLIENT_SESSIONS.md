@@ -54,7 +54,24 @@ todo-for-ai-webpage
 
 ## 3. Claude Code 接入方式
 
-### 3.1 配置 MCP（任务读写）
+> 一页看懂三种接入方式与配置模型：见 [CLAUDE_CODE_INTEGRATION_DESIGN.md](CLAUDE_CODE_INTEGRATION_DESIGN.md)。
+
+**推荐路径（一次配置 + 一条命令）**：
+
+```bash
+export TODO_API_TOKEN=<你的 API Token>
+agent-clients setup --base-url http://127.0.0.1:50110/todo-for-ai/api/v1
+# 之后二选一：
+agent-clients run --prompt "修复登录超时" --task-id 12 --project-id 3   # 包装器托管
+claude                                                                  # 普通启动（hooks 已装）
+```
+
+`setup` 写入 0600 配置文件（`~/.config/agent-clients/config.json`，项目级可 `--scope project`
+写 `.agent-clients.json`）、把 hooks 合并进 `~/.claude/settings.json`（备份 `.bak`）并自检。
+优先级：命令行 > 环境变量 > 配置文件；hooks 与 reporter 都会回退读配置文件，因此普通
+`claude` 无需每次 export。看板进度不依赖 MCP，只有需要读写平台任务时才配 MCP。
+
+### 3.1 配置 MCP（任务读写，可选）
 
 ```bash
 claude mcp add todo-for-ai \
@@ -64,10 +81,11 @@ claude mcp add todo-for-ai \
   -- npx -y @todo-for-ai/mcp
 ```
 
-### 3.2 配置 hooks（会话进度上报）
+### 3.2 手动配置 hooks（等价于 `agent-clients setup` / `hooks install`）
 
-`agent_clients` 安装到 Claude Code 可见的 Python 环境（或通过 `PYTHONPATH` 指向 `agent-clients/src`），
-在 `~/.claude/settings.json` 或项目 `.claude/settings.json` 写入：
+通常不需要手写：`agent-clients setup` 或 `agent-clients run` 会自动生成并合并。
+若需手工配置，`agent_clients` 安装到 Claude Code 可见的 Python 环境（或通过 `PYTHONPATH`
+指向 `agent-clients/src`），在 `~/.claude/settings.json` 或项目 `.claude/settings.json` 写入：
 
 ```json
 {
@@ -84,7 +102,7 @@ claude mcp add todo-for-ai \
 }
 ```
 
-启动 Claude Code 时提供环境变量：
+启动 Claude Code 时提供环境变量（若已执行 `agent-clients setup` 写入配置文件，则 `TODO_API_BASE_URL` / 令牌可省略）：
 
 | 变量 | 说明 |
 | --- | --- |
@@ -191,7 +209,7 @@ agent-clients run --prompt "修复登录超时" \
 
 ```bash
 # agent-clients
-cd agent-clients && PYTHONPATH=src python3 -m pytest tests -q        # 41 passed
+cd agent-clients && PYTHONPATH=src python3 -m pytest tests -q        # 47 passed
 
 # api-server（使用上游 agent-clients 源码路径，避免安装 wheel）
 cd todo-for-ai-api-server && \
