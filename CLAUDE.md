@@ -20,7 +20,8 @@ feat/<topic> / fix/<topic>（worktree 内）
 | `dev` | 集成分支，所有已完成任务的汇合点 | 只接受功能分支的合并，以及 `main` 的同步 |
 | `feat/<topic>`、`fix/<topic>`、`chore/<topic>` | 单个任务/需求的开发分支 | 只在对应 worktree 内提交 |
 
-- 新任务**必须从最新的 `dev` 切出分支**，不要从 `main` 切。
+- **每个 worktree 必须从最新的 `dev` 分支 fork 出来**（`git worktree add .worktrees/<topic> -b feat/<topic> dev`），禁止从 `main`、其他任务分支或未同步的旧 `dev` 创建。
+- 所有改动完成后**必须合并回 `dev` 分支**，再由 `dev` 统一合并到 `main`；禁止跳过 `dev` 直接把功能分支合入 `main`。
 - `dev` 落后于 `main` 时先同步（`git switch dev && git merge --ff-only origin/main`），保证 `dev` 包含 `main` 全部内容。
 - 紧急修复同样走 `fix/<topic>` → `dev` → `main`，不走旁路。
 
@@ -31,12 +32,12 @@ feat/<topic> / fix/<topic>（worktree 内）
 - 每个任务独占一个 worktree + 一个分支，命名保持一致：
 
 ```bash
-# 1) 同步 dev
+# 1) 同步 dev（必须基于最新 dev fork）
 git fetch origin
 git switch dev
 git pull --ff-only origin dev
 
-# 2) 创建任务 worktree（分支从 dev 切出）
+# 2) 创建任务 worktree（分支必须从 dev 切出，禁止从 main 切）
 git worktree add .worktrees/<topic> -b feat/<topic> dev
 
 # 3) 进入 worktree 开发（所有编辑、构建、测试都在这里进行）
@@ -53,15 +54,22 @@ cd .worktrees/<topic>
 - 不要把 `.worktrees/`、`.env`、密钥、临时日志提交进仓库。
 - 子模块（`todo-for-ai-api-server`、`todo-for-ai-webpage`、`todo-for-ai-mcp`、`agent-runtime` 等）在新建 worktree 后不会自动检出内容，需要时执行：
   `git submodule update --init --recursive <子模块路径>`。
-  子模块改动同样在各自目录/对应分支提交，并在父仓库更新子模块指针。
+  子模块改动同样遵循本流程：在子模块仓内从 `dev` fork worktree 开发、合并回子模块 `dev`，再在父仓库的 `dev` 上更新子模块指针。
 
 ## 4. 合并流程
 
-### 4.1 功能分支 → `dev`
+### 4.1 功能分支 → `dev`（强制路径）
 
 1. 在 worktree 内完成开发并跑通相关测试/构建。
-2. 提交并推送任务分支：`git push -u origin feat/<topic>`。
-3. 同步 `dev` 后合并：
+2. 在 worktree 内先同步一次最新的 `dev`，确认没有落下别人的改动：
+
+```bash
+git fetch origin
+git log --oneline HEAD..origin/dev    # 查看 dev 新增提交
+```
+
+3. 提交并推送任务分支：`git push -u origin feat/<topic>`。
+4. 在主工作目录（或集成分支 worktree）切到最新 `dev` 后合并：
 
 ```bash
 git fetch origin
@@ -71,8 +79,27 @@ git merge --no-ff feat/<topic>      # 保留任务边界
 git push origin dev
 ```
 
-4. 如果与 `dev` 有冲突，在任务 worktree 内 `git rebase origin/dev`（或合并 `origin/dev` 后解决）并重新验证，不要直接在有冲突的 `dev` 上手工改代码。
 5. 合并后确认 `dev` 仍可构建/通过测试。
+
+### 4.1.1 冲突处理（必须遵守）
+
+并发任务多时 `dev` 很可能已经前进，发现 `dev` 与自己的分支有分叉或合并冲突时：
+
+1. **在任务自己的 worktree 内解决冲突**，不要在 `dev` 上直接手工改代码：
+
+```bash
+git fetch origin
+git rebase origin/dev               # 推荐：保持线性历史
+# 或：git merge origin/dev
+```
+
+2. 逐个文件解决冲突，**理解双方意图后再改**；禁止无脑 `--ours` / `--theirs` / `git checkout --ours .` 整文件覆盖。
+3. 解决后 `git add <冲突文件>`，continue rebase（`git rebase --continue`）或完成 merge commit。
+4. **必须重新跑相关测试/构建**，确认冲突解决方案没有破坏任何一方功能。
+5. 若 `dev` 在解决期间又前进了，重复上述同步步骤，直到分支可直接无冲突合入。
+6. 合并进 `dev` 时如果仍有冲突，**中止合并**（`git merge --abort`），回到任务 worktree 重新 rebase 解决，不要在 `dev` 工作区留下未解决的冲突状态。
+7. 不要 `git push --force` 覆盖共享的 `dev` 分支；任务分支如需强制更新，仅可对自己的 `feat/<topic>` 使用 `--force-with-lease`。
+8. 冲突解决后重新验证通过，再合并并推送 `dev`。
 
 ### 4.2 `dev` → `main`
 
@@ -100,7 +127,9 @@ git push origin dev
 
 ```bash
 git worktree remove .worktrees/<topic>
-git branch -d feat/<topic>
+# 确认已合并进 dev 后再删除分支（主工作区停在 main 时 git branch -d 会误判未合并）
+git merge-base --is-ancestor feat/<topic> origin/dev && git branch -d feat/<topic> \
+  || git branch -D feat/<topic>
 git push origin --delete feat/<topic>   # 如已推送远端分支
 git worktree prune                       # 清理残留元数据
 ```
@@ -120,8 +149,10 @@ git worktree prune                       # 清理残留元数据
 ## 7. 禁止事项清单
 
 - ❌ 在仓库同级目录或仓库外新建 worktree/clone 目录。
+- ❌ 不基于 `dev` fork worktree（例如从 `main`、旧提交或其他任务分支创建）。
+- ❌ 改动完成后不合并回 `dev`，或绕过 `dev` 直接把功能分支合并进 `main`。
 - ❌ 在 `main` 上直接提交功能代码（只允许 `dev` → `main` 的合并，以及仓库级文档/配置的明确发布提交）。
-- ❌ 从 `main` 直接切功能分支后合并回 `main`（必须经过 `dev`）。
+- ❌ 在 `dev` 工作区直接手工解决冲突，或未重新验证就提交冲突解决结果。
 - ❌ 使用 `git add -A` / `git add .` / `git commit -a`。
 - ❌ 把未通过验证的分支合并进 `dev` 或 `main`。
 
