@@ -39,6 +39,7 @@
 | `agent-runtime` | Agent 执行运行时，经 REST 拉取任务并回报执行结果 | 不直连数据库、不持有业务规则；不保留重复的 platform API 客户端副本 |
 | `personal-agent-backend` | 个人助手接口契约与实现库（wheel） | 不直接对外提供业务 HTTP 服务；业务规则不回流到调用方 |
 | `agent-clients` | 多 Agent 客户端接入契约与库（wheel） | 不重复实现任务/项目业务规则 |
+| `personal-agent-client`（Nova，Rust） | 用户侧 CLI/GUI：Personal Agent 聊天、推送、会话查看/接管与本地宿主启动壳 | 不承载业务规则；不重写本机 Claude Code wrapper 内核（见 [形态决策](./CLAUDE_CODE_WRAPPER_ARCHITECTURE.md)） |
 | `private-deploy`（私有子模块） | 生产部署配置、环境变量、凭据与发布编排 | 内容严禁打印、复制或提交到其他仓库/公开位置；改动须用户明确同意 |
 
 ## 边界要点
