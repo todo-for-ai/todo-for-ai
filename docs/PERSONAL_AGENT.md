@@ -2,10 +2,10 @@
 
 > 评审日期：2026-12-16 · 运行时接入：2026-12-17 · 独立仓库/接口化：2026-12-17
 > 相关提交：后端 `c6ccf38`、前端 `c775d38`；运行时接入见 §7；
-> 独立包与接口契约见 §8（实现已迁出至 `todo-for-ai/personal-assistant-backend`）
+> 独立包与接口契约见 §8（实现已迁出至 `todo-for-ai/personal-agent-backend`）
 >
-> 2026-12-23 更名：`personal-agent` → `personal-assistant-backend`，
-> `nova` → `personal-assistant-client`（GitHub 与本地目录同步更名）；
+> 2026-12-23 更名：`personal-agent` → `personal-agent-backend`，
+> `nova` → `personal-agent-client`（GitHub 与本地目录同步更名）；
 > Python 包名 `personal_agent` / 分发包 `personal-agent` 与命令行 `nova` 保持不变。
 
 平台为每个用户提供一个 Personal Agent：它是 owner 的私人执行体，持有个人人格与偏好记忆，
@@ -30,7 +30,7 @@
 | 层 | 位置 | 规模 |
 |---|---|---|
 | 数据模型（宿主 ORM 契约） | `models/personal_agent.py` + 2 个迁移 | 232 行 |
-| **接口契约 + 默认实现** | **独立仓库 `todo-for-ai/personal-assistant-backend`**（`contracts` / `registry` / `memory` / `remote` / `platform`） | 约 2 000 行 |
+| **接口契约 + 默认实现** | **独立仓库 `todo-for-ai/personal-agent-backend`**（`contracts` / `registry` / `memory` / `remote` / `platform`） | 约 2 000 行 |
 | 宿主适配 | `api/personal_agent_host.py`（绑定 ORM/记忆、认证映射、SSE/审计 hooks） | 约 130 行 |
 | 兼容薄壳 | `services/personal_agent*.py`（旧 `pa.*` 调用面转发） | 约 200 行 |
 | HTTP 端点（用户视角） | `api/agents/personal.py` | 17 端点（`unified_auth_required`） |
@@ -151,7 +151,7 @@ daemon 日志     personal_agent.identity profile_id=1 / inbox unread=1
 
 ## 8. 独立仓库与接口化（2026-12-17）
 
-**位置**：`todo-for-ai/personal-assistant-backend`（原 `personal-agent`，新建独立仓库；平台内源码包名 `personal_agent`）。
+**位置**：`todo-for-ai/personal-agent-backend`（原 `personal-agent`，新建独立仓库；平台内源码包名 `personal_agent`）。
 
 **拆法**：不是把 `services/personal_agent*.py` 原样搬走，而是把「个人代理能力」
 抽象成接口，平台实现作为其中一种：
@@ -217,7 +217,7 @@ Grok / Meta AI 这类个人助手的产品形态补齐了对话本体，并让�
 ## 名字与独立客户端（Nova，2026-12-18）
 
 个人助手有了自己的名字：**Nova**。它有独立的 Rust 仓库
-`todo-for-ai/personal-assistant-client`（原 `nova`；`https://github.com/todo-for-ai/personal-assistant-client`，私有），提供
+`todo-for-ai/personal-agent-client`（原 `nova`；`https://github.com/todo-for-ai/personal-agent-client`，私有），提供
 **CLI** 与 **GUI** 两种形态
 （对应 Claude Code CLI / Desktop 的产品思路）：
 
@@ -265,12 +265,12 @@ AI/记忆/设置相关回归       174 passed
 
 ## 仓库位置
 
-`personal-agent` 独立仓库已推远端：`https://github.com/todo-for-ai/personal-assistant-backend`
+`personal-agent` 独立仓库已推远端：`https://github.com/todo-for-ai/personal-agent-backend`
 （私有，默认分支 `main`，tag `v0.2.1` 指向 `d6a4945`）。
 
 ## 依赖方式变更（重要）
 
-`gh repo view` 证实 `todo-for-ai/personal-assistant-backend` 远端**尚不存在**，原来的
+`gh repo view` 证实 `todo-for-ai/personal-agent-backend` 远端**尚不存在**，原来的
 `git+https://…@v0.2.0` 引用会让镜像构建与干净环境 `pip install` 直接失败。
 现改为仓库内 vendored wheel：`todo-for-ai-api-server/vendor/personal_agent-0.2.1-py3-none-any.whl`，
 `requirements.txt` 用裸相对路径，两个 Dockerfile 都 `COPY vendor/ → /app/vendor`。
