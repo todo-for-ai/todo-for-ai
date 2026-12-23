@@ -372,6 +372,22 @@ test_*.py
 *_test.py
 test-*.js
 test-*.ts
+/test-*.py
+/test-*.json
+/test-*.png
+
+# ====================================
+# Test artifacts & local runtime outputs
+# ====================================
+test-results/
+.playwright-cli/
+output/
+dump.rdb
+*-test-report.json
+*-test-results.json
+FULL_TEST_REPORT*.json
+frontend-test-*.json
+frontend-test-*.png
 
 # ====================================
 # SSL monitoring scripts (generated)

@@ -4,6 +4,7 @@
 
 - **角色**：Todo for AI 主仓库，负责集成与部署编排；以 git submodule 挂载各子仓库：
   `todo-for-ai-api-server`、`todo-for-ai-webpage`、`todo-for-ai-mcp`、`agent-runtime`、`private-deploy`（私有部署配置，含敏感信息）、`docs/Milkdown/examples`、`docs/Milkdown/website`（文档示例子模块）。
+- **架构边界**：见 `docs/ARCHITECTURE.md`（三条硬规则：业务规则只在 api-server/领域库；唯一业务 HTTP 入口为 api-server REST，MCP 唯一入口在 `todo-for-ai-mcp`；每份契约/文档/配置单一拥有者）。部署脚本、环境变量与凭据归 `private-deploy` 所有；本仓库不承载业务规则、不复制生产配置。
 - **技术栈/结构**：`Dockerfile`、`docker-compose.private.yml`、`nginx/`、`scripts/`（pm2 启停、全量测试、校验脚本）、`api/`、`docs/`。
 - **本地服务端口**：前端 `50111`（Vite 备用 `50112` 起）、API `50110`、MySQL、Redis（见 `docker-compose.private.yml`）；本地访问只绑 `127.0.0.1`。
 - **常用命令**：
@@ -11,14 +12,14 @@
   - 全量测试：`bash scripts/run-all-tests.sh`（分别进入各子模块执行测试）
   - 容器：`docker compose -f docker-compose.private.yml up -d`（需先准备 `.env`，不入库）
   - 校验：`bash scripts/verify-gitignore.sh`
-- **子模块改动**：先在对应子仓库提交并合入其 `main`，再在本仓库更新子模块指针（`git add <子模块路径>`）。
+- **子模块改动**：先在对应子仓库内按 worktree → feat/fix → `dev` 流程提交并合并回子模块 `dev`，再在本仓库 `dev` 上更新子模块指针（`git add <子模块路径>`）；随父仓库 `dev` → `main` 统一发布。
 - **UI 约束**：根目录 `AGENTS.md` 对所有页面与组件生效，同时适用于 `todo-for-ai-webpage` 子模块：
   1. 不使用大圆角；
   2. 只用小/常规圆角（卡片/标签/容器建议 ≤ 8px）；
   3. 不用紫色或类紫色主强调色；
   4. 高亮与状态色优先蓝/青/绿/橙/中性色。
 - **生产/发布**：部署配置位于 `private-deploy` 子模块（含敏感信息，严禁打印或提交其 `.env` 内容）；修改生产环境、发布、开端口须用户明确同意。
-- **仓库卫生**：根目录存在历史测试产物/报告（如 `test-results/`、`output/`、各类 `*-report.*`），不要顺手提交；只 `git add` 本次改动文件。
+- **仓库卫生**：历史测试产物/报告已从版本库移除并加入 `.gitignore`（`test-results/`、`.playwright-cli/`、`output/`、根目录 `test-*.py`、`*-report.*` 等）；不要顺手提交。只 `git add` 本次改动文件。
 
 <!--
 组织统一约定（todo-for-ai）：本文件中的「组织统一约定」一节在 todo-for-ai 组织下所有仓库的 CLAUDE.md 中保持完全一致。
@@ -92,7 +93,7 @@ cd .worktrees/<topic>
 
 - 新建 worktree 后子模块目录不会自动检出内容，需要时执行：
   `git submodule update --init --recursive <子模块路径>`。
-- 子模块有改动时，**先在子模块仓库内按该仓库的 `CLAUDE.md` 约定完成提交并合并到其 `main`**，再在父仓库更新子模块指针（定向 `git add <子模块路径>`）。
+- 子模块有改动时，**先在子模块仓库内按该仓库的 `CLAUDE.md` 约定完成 worktree 开发并从 `dev` fork、合并回其 `dev`**，再在父仓库 `dev` 更新子模块指针（定向 `git add <子模块路径>`），由父仓库 `dev` → `main` 统一发布。
 - 不在父仓库里直接改子模块文件后只提交父仓；不提交子模块指针倒退。
 
 ### 5. 合并流程
