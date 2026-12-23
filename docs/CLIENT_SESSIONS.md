@@ -35,7 +35,9 @@ todo-for-ai/agent-clients（独立仓库，零依赖 stdlib）
   adapters/      claude_code / codex / opencode / cursor / custom
   reporter.py    HttpSessionReporter（urllib，fail-open）
   hooks/         claude_code.py（8 事件 → /client-sessions）
-        │  HTTP（Bearer API Token / JWT）
+  process.py     进程包装器（合并 settings、注入 hooks/env、心跳、收尾写 metadata）
+  cli.py         `agent-clients run` / `doctor` CLI
+        │  HTTP（Bearer API Token / AgentSession 令牌 / JWT）
         ▼
 todo-for-ai-api-server
   models/client_session.py   ClientSession / ClientSessionEvent / effective_state
@@ -47,12 +49,29 @@ todo-for-ai-webpage
   src/pages/ClientSessions.tsx  会话看板（统计、筛选、进度、事件详情、5s 轮询）
 ```
 
-宿主 `agent-runtime` 通过 vendored wheel（`vendor/agent_clients-0.1.0-py3-none-any.whl`）
-调用适配器构造 `claude -p` 参数、解析 stream-json，不再维护两份 Claude 逻辑。
+宿主 `agent-runtime` 通过 vendored wheel（`vendor/agent_clients-0.2.0-py3-none-any.whl`）
+调用适配器构造 `claude -p` 参数、解析 stream-json、合并 hooks settings，不再维护两份 Claude 逻辑。
 
 ## 3. Claude Code 接入方式
 
-### 3.1 配置 MCP（任务读写）
+> 一页看懂三种接入方式与配置模型：见 [CLAUDE_CODE_INTEGRATION_DESIGN.md](CLAUDE_CODE_INTEGRATION_DESIGN.md)。
+
+**推荐路径（一次配置 + 一条命令）**：
+
+```bash
+export TODO_API_TOKEN=<你的 API Token>
+agent-clients setup --base-url http://127.0.0.1:50110/todo-for-ai/api/v1
+# 之后二选一：
+agent-clients run --prompt "修复登录超时" --task-id 12 --project-id 3   # 包装器托管
+claude                                                                  # 普通启动（hooks 已装）
+```
+
+`setup` 写入 0600 配置文件（`~/.config/agent-clients/config.json`，项目级可 `--scope project`
+写 `.agent-clients.json`）、把 hooks 合并进 `~/.claude/settings.json`（备份 `.bak`）并自检。
+优先级：命令行 > 环境变量 > 配置文件；hooks 与 reporter 都会回退读配置文件，因此普通
+`claude` 无需每次 export。看板进度不依赖 MCP，只有需要读写平台任务时才配 MCP。
+
+### 3.1 配置 MCP（任务读写，可选）
 
 ```bash
 claude mcp add todo-for-ai \
@@ -62,10 +81,11 @@ claude mcp add todo-for-ai \
   -- npx -y @todo-for-ai/mcp
 ```
 
-### 3.2 配置 hooks（会话进度上报）
+### 3.2 手动配置 hooks（等价于 `agent-clients setup` / `hooks install`）
 
-`agent_clients` 安装到 Claude Code 可见的 Python 环境（或通过 `PYTHONPATH` 指向 `agent-clients/src`），
-在 `~/.claude/settings.json` 或项目 `.claude/settings.json` 写入：
+通常不需要手写：`agent-clients setup` 或 `agent-clients run` 会自动生成并合并。
+若需手工配置，`agent_clients` 安装到 Claude Code 可见的 Python 环境（或通过 `PYTHONPATH`
+指向 `agent-clients/src`），在 `~/.claude/settings.json` 或项目 `.claude/settings.json` 写入：
 
 ```json
 {
@@ -82,7 +102,7 @@ claude mcp add todo-for-ai \
 }
 ```
 
-启动 Claude Code 时提供环境变量：
+启动 Claude Code 时提供环境变量（若已执行 `agent-clients setup` 写入配置文件，则 `TODO_API_BASE_URL` / 令牌可省略）：
 
 | 变量 | 说明 |
 | --- | --- |
@@ -102,10 +122,56 @@ claude mcp add todo-for-ai \
 行点击打开 Drawer 看事件流。非终态会话超过 90 秒无心跳（`REMOTE_ONLINE_WINDOW_SECONDS`）
 派生为 `stale`（失联），统计条单独计数。
 
+### 3.4 进程接入（`agent-clients run` / Python API）
+
+直接把 Claude Code 作为被包装的进程启动，由 `agent_clients.process` 统一完成 hooks 注入、
+环境变量、心跳、输出解析、超时/信号与退出收尾，宿主无需手写 settings 或 hook 命令：
+
+```bash
+TODO_API_BASE_URL=http://127.0.0.1:50110/todo-for-ai/api/v1 \
+TODO_API_TOKEN_FILE=/run/todo4ai/token \
+agent-clients run --prompt "修复登录超时" \
+  --task-id 123 --project-id 45 --title "修复登录超时" --json
+```
+
+- **临时 settings 合并**：在系统/用户 settings 基础上写入 8 个 hooks（`merge_settings`），
+  通过 `claude --settings <tmpfile>` 传入；若已配置 `agent_clients` hooks 则不重复注入
+  （`hooks_already_configured`）；进程结束清理临时文件。
+- **环境注入**：`TODO_API_BASE_URL`、`TODO_API_TOKEN`（或 `TODO_API_TOKEN_FILE` 路径）、
+  `TODO_TASK_ID`、`TODO_PROJECT_ID`、`TODO_SESSION_TITLE`、`TODO_CLIENT_HOST`、
+  `TODO_CLIENT_SESSION_REPORT=1`、`PYTHONPATH`（包含 `agent_clients` 源码/安装路径）。
+- **令牌文件**：`TODO_API_TOKEN_FILE` 支持短时令牌（0600，降权场景自动放宽到 0644 供子进程读取），
+  由宿主轮换写入，避免把长期 API Token 放进命令行/环境。
+- **交互式模式**：子进程不解析 stream-json 时，通过 hook 写出的
+  `TODO_CLIENT_SESSION_KEY_FILE` 关联真实 Claude Code `session_id`；进程包装器记录
+  PID / host / parent_session_key。
+- **退出收尾**：无论正常退出、超时还是被信号终止，都调用 `/end` 写入终态及 metadata
+  （`exit_code`、`duration_ms`、`usage`、`num_turns`、`transcript_path`、`is_error`、
+  `timed_out`、`cancelled`、`host`、`pid`、`process_managed`）；先发一次 heartbeat 探测，
+  避免把已结束的会话复活。
+- **自检**：`agent-clients doctor` 输出 hooks/settings/环境变量/连通性诊断。
+- 详细参数、Python API（`run_claude_process` / `ProcessOptions` / `ProcessResult`）与
+  宿主嵌入方式见 `agent-clients/docs/PROCESS.md`。
+
+### 3.5 agent-runtime 托管接入
+
+`agent-runtime` 执行 `engine=claude` 的 CLI 任务时自动走进程接入：
+
+- `TaskExecutor` 用平台 `ags_` **AgentSession 令牌**写临时令牌文件（0600），每 60s 后台
+  刷新；任务结束删除令牌文件与临时 settings，不把用户 API Token 交给子进程。
+- `CLIEngineRunner` 把预算闸门 settings 与 client-sessions hooks 合并后以 `--settings` 传入，
+  并注入 `TODO_*` 环境与 vendored `agent_clients` 的 `PYTHONPATH`。
+- 退出后 `_finalize_claude_session` 调 `/end` 写终态与 metadata（含 `exit_code`、
+  `duration_ms`、`usage`、`num_turns`、`transcript_path`、`is_error`、`timed_out`、
+  `cancelled`）；`--json` 模式下子进程回显走 stderr，stdout 保持纯结果 JSON。
+- api-server `/client-sessions` 新增 AgentSession 鉴权：`Authorization: Bearer ags_...`
+  校验令牌有效且 Agent 为 active，按 Agent 所有者归属用户（`owner_id` 回退
+  `creator_user_id`），被吊销/停用则拒绝；API Token 与 JWT 仍照常支持。
+
 ## 4. 平台 API 摘要
 
-前缀 `/todo-for-ai/api/v1/client-sessions`，全部需 `Authorization: Bearer <API Token 或 JWT>`，
-数据按当前用户隔离：
+前缀 `/todo-for-ai/api/v1/client-sessions`，全部需 `Authorization: Bearer <API Token / AgentSession 令牌（ags_）或 JWT>`，
+数据按当前用户隔离（AgentSession 令牌归属其 Agent 所有者）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -131,21 +197,30 @@ claude mcp add todo-for-ai \
   （`todo-for-ai-api-server/tests/unit/api/test_client_sessions_api.py`），全部通过。
 - **端到端**：本地 127.0.0.1 临时 Flask 实例 + 真实子进程运行 hooks（SessionStart →
   UserPromptSubmit → PreToolUse → PostToolUse → Stop → SessionEnd），列表与详情事件流正确落库。
-  未实际同时拉起 100 个真实 Claude Code 进程（涉及外部模型调用成本），属后续压测项。
+- **进程接入 E2E**：本地 127.0.0.1 临时 Flask（SQLite）+ 真实 Task/Project/Agent，假 claude
+  子进程从 `--settings` 调 hooks 并输出 stream-json，验证两条路径：
+  1) `agent-runtime` 的 `CLIEngineRunner` 托管路径：会话 `completed`，metadata 含
+     `exit_code/duration_ms/usage/num_turns/transcript_path/host`；
+  2) `agent-clients run --json` 路径：会话 `completed`、`process_managed=true`、`pid>0`、`exit_code=0`。
+  结果：`ALL_E2E_OK`。
+- 未实际同时拉起 100 个真实 Claude Code 进程（涉及外部模型调用成本），属后续压测项。
 
 ## 6. 验证命令
 
 ```bash
 # agent-clients
-cd agent-clients && PYTHONPATH=src python3 -m pytest tests -q        # 29 passed
+cd agent-clients && PYTHONPATH=src python3 -m pytest tests -q        # 47 passed
 
 # api-server（使用上游 agent-clients 源码路径，避免安装 wheel）
 cd todo-for-ai-api-server && \
-  PYTHONPATH=../agent-clients/src python3 -m pytest tests/unit/api/test_client_sessions_api.py -q --no-cov
+  PYTHONPATH=/home/cc11001100/github/todo-for-ai/agent-clients/src python3 -m pytest \
+  tests/unit/api/test_client_sessions_api.py -q --no-cov                # 11 passed
 
 # agent-runtime（适配器委托相关）
 cd agent-runtime && python3 -m pytest \
-  tests/unit/test_cli_engines.py tests/unit/test_interactive_streaming.py tests/unit/test_continuity.py -q --no-cov
+  tests/unit/test_cli_engines.py tests/unit/test_interactive_streaming.py \
+  tests/unit/test_continuity.py tests/unit/test_task_executor.py \
+  tests/unit/test_cli_engine_client_sessions.py -q --no-cov             # 82 passed, 1 skipped
 
 # webpage
 cd todo-for-ai-webpage && npx vitest run tests/unit/pages/clientSessions.test.tsx
@@ -155,7 +230,9 @@ npx tsc -p tsconfig.app.json --noEmit && npm run build
 ## 7. 后续建议
 
 1. 生产环境执行迁移 `migrations/add_client_sessions.py`（MySQL）并配置连接池；
-2. 给 Claude Code 宿主统一注入 hooks 配置（可在 agent-runtime 启动 Claude 时自动合并 settings）；
+2. ~~给 Claude Code 宿主统一注入 hooks 配置~~（已由 `agent-clients run` 与 agent-runtime 自动合并 settings 完成）；
 3. 事件表增加保留策略（定时任务清理 N 天前事件）；
 4. 后续把看板轮询升级为 WebSocket 推送（多 worker 需 Redis message queue）；
-5. 需要 100 并发实测时，在独立测试库上用压测脚本并发跑 100 个 hook 上报。
+5. 需要 100 并发实测时，在独立测试库上用压测脚本并发跑 100 个 hook 上报；
+6. 若需更强隔离，把 runtime 子进程的令牌文件访问改为独立上报进程/网关代理（当前与子进程同用户可读，令牌短时有效且仅限 Agent/会话端点）；
+7. 在真实 Claude Code 二进制上做一次 `agent-clients run` 交互式会话冒烟（当前 E2E 使用假 claude 验证协议与 hooks 链路）。

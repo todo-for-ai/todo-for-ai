@@ -4,6 +4,7 @@
 
 - **角色**：Todo for AI 主仓库，负责集成与部署编排；以 git submodule 挂载各子仓库：
   `todo-for-ai-api-server`、`todo-for-ai-webpage`、`todo-for-ai-mcp`、`agent-runtime`、`private-deploy`（私有部署配置，含敏感信息）、`docs/Milkdown/examples`、`docs/Milkdown/website`（文档示例子模块）。
+- **架构边界**：见 `docs/ARCHITECTURE.md`（三条硬规则：业务规则只在 api-server/领域库；唯一业务 HTTP 入口为 api-server REST，MCP 唯一入口在 `todo-for-ai-mcp`；每份契约/文档/配置单一拥有者）。部署脚本、环境变量与凭据归 `private-deploy` 所有；本仓库不承载业务规则、不复制生产配置。
 - **技术栈/结构**：`Dockerfile`、`docker-compose.private.yml`、`nginx/`、`scripts/`（pm2 启停、全量测试、校验脚本）、`api/`、`docs/`。
 - **本地服务端口**：前端 `50111`（Vite 备用 `50112` 起）、API `50110`、MySQL、Redis（见 `docker-compose.private.yml`）；本地访问只绑 `127.0.0.1`。
 - **常用命令**：
@@ -18,7 +19,7 @@
   3. 不用紫色或类紫色主强调色；
   4. 高亮与状态色优先蓝/青/绿/橙/中性色。
 - **生产/发布**：部署配置位于 `private-deploy` 子模块（含敏感信息，严禁打印或提交其 `.env` 内容）；修改生产环境、发布、开端口须用户明确同意。
-- **仓库卫生**：根目录存在历史测试产物/报告（如 `test-results/`、`output/`、各类 `*-report.*`），不要顺手提交；只 `git add` 本次改动文件。
+- **仓库卫生**：历史测试产物/报告已从版本库移除并加入 `.gitignore`（`test-results/`、`.playwright-cli/`、`output/`、根目录 `test-*.py`、`*-report.*` 等）；不要顺手提交。只 `git add` 本次改动文件。
 
 <!--
 组织统一约定（todo-for-ai）：本文件中的「组织统一约定」一节在 todo-for-ai 组织下所有仓库的 CLAUDE.md 中保持完全一致。

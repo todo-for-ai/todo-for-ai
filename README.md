@@ -75,6 +75,7 @@ This project uses Git Submodule architecture, splitting different modules into i
 
 ## 📚 Architecture & Specs
 
+- [架构与职责边界](docs/ARCHITECTURE.md)
 - [Agent Platform Spec v1.0](docs/AGENT_PLATFORM_SPEC.md)
 - [Personal Agent 现状与架构取舍](docs/PERSONAL_AGENT.md)
 - [API Documentation](docs/API.md)
