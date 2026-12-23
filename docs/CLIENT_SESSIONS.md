@@ -15,6 +15,7 @@
 | 自动进度上报 | 无，依赖 Agent 主动调工具 | Claude Code hooks 8 事件自动上报，fail-open |
 | 会话看板页 | 无 | 前端 `/todo-for-ai/pages/client-sessions`（导航「会话看板」） |
 | 客户端接入逻辑 | 散落在 `agent-runtime` | 独立仓库 `todo-for-ai/agent-clients` 接口层 + 适配器 |
+| 本机 CLI 会话管理 | 无 | Nova CLI（`personal-agent-client`）：`nova agents list/attach` 聚合本机 `claude agents` 与平台会话，支持人工接管/交还自动 |
 
 仍存在的容量/部署前提（非代码缺失，属部署配置）：
 
@@ -182,8 +183,31 @@ agent-clients run --prompt "修复登录超时" \
 | GET | `` | 列表，支持 `state`/`client`/`task_id`/`project_id`/`include_ended`/`active_only`/`limit`/`offset` |
 | GET | `/{session_key}` | 详情 + 最近事件 |
 | GET | `/clients` | 客户端目录（来自 `agent_clients` 内置适配器） |
+| GET/POST | `/{session_key}/commands` | 平台下发/领取控制指令（`message`/`interrupt`/`stop`/`resume`/`takeover`/`handback`/`budget`） |
+| GET | `/{session_key}/events` | 事件流增量拉取（`after_id`） |
+| POST | `/{session_key}/commands/<id>/ack` | runner 回报指令执行结果（`delivered`/`done`/`failed`/`ignored`） |
 
 完整请求体与状态语义见 `agent-clients/docs/API.md`。
+
+### 4.1 Nova CLI：本机会话管理与人工接管（人机协同）
+
+`nova`（Rust 二进制，`personal-agent-client` 仓库）作为 `$PATH` 级 CLI，在任意 git 仓库目录内：
+
+```bash
+nova agents list            # 当前仓库运行中的 Claude Code 会话（本机 + 平台）
+nova list                   # 顶层别名
+nova agents attach <target> # 进入会话（本机 background → claude attach；平台 → 交互接管）
+nova agents takeover <t>    # 仅切人类接管
+nova agents handback <t>    # 仅交还自动模式
+```
+
+- `target` 支持会话名称、PID、Claude `sessionId`、平台 `session_key`；当前仓库找不到时会提示并从全部会话回退匹配。
+- 平台会话进入 attach 后默认自动下发 `takeover`（`--no-takeover` 跳过），暂停 runner 的
+  `--keep-working` 自动续跑；交互内 `/handback` 交还自动模式，`/interrupt`、`/stop`、
+  `/budget`、`/status`、`/detach` 及普通消息分别映射到对应控制指令。
+- runner 心跳 metadata 暴露 `human_takeover` 与 `control_mode`（`auto` / `human` / `manual`），
+  Nova 列表与网页会话看板据此提示当前是自动运行还是人类接管。
+- 后续扩展 Codex 等 agent 时，在 `nova-core/src/agents.rs` 增加对应发现适配即可，平台侧指令协议不变。
 
 ## 5. 容量评估（100 会话）
 
@@ -225,6 +249,9 @@ cd agent-runtime && python3 -m pytest \
 # webpage
 cd todo-for-ai-webpage && npx vitest run tests/unit/pages/clientSessions.test.tsx
 npx tsc -p tsconfig.app.json --noEmit && npm run build
+
+# Nova CLI（personal-agent-client）
+cd personal-agent-client && cargo test --workspace
 ```
 
 ## 7. 后续建议
