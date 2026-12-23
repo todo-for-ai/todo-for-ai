@@ -403,3 +403,9 @@ gui-test-screenshots/
 
 # 部署入口地址（含内网/公网地址，不入库）
 server-url.txt
+
+# ====================================
+# Git worktrees (并发开发隔离目录，不入库)
+# ====================================
+.worktrees/
+.claude/worktrees/
