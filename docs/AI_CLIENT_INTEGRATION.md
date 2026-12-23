@@ -5,6 +5,9 @@
 > 传输代码存在但未启用。
 >
 > 已验证：`initialize` → `tools/list` 在 stdio 下正常返回（默认 core 25 个工具）。
+>
+> 会话级进度上报（hooks → `/client-sessions` → 看板）、客户端接口层与 100 会话容量评估见
+> [CLIENT_SESSIONS.md](CLIENT_SESSIONS.md)。
 
 ---
 
