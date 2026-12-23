@@ -151,6 +151,10 @@ claude                                               # 直接启动，照常使�
 
 ## 7. 落地状态与后续
 
+> 形态决策（为什么由本机 runtime 承担 wrapper、Personal Agent 做编排、Nova 做客户端壳，
+> 而不是另写 Rust wrapper 或内嵌平台 Personal Agent 服务）见
+> [本机 Claude Code 接入形态决策](./CLAUDE_CODE_WRAPPER_ARCHITECTURE.md)。
+
 已完成：
 
 - `agent-clients setup` / `init` 统一配置（0600）、hooks 安装、doctor 自检；
