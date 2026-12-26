@@ -337,3 +337,30 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   （payload 形状 / 4xx 降级 / 历史折叠 / 2MB 与 4 张边界）与契约层
   `tests/test_chat_service.py`（`test_image_attachment_becomes_image_url_segment`
   等 4 条）。
+
+## 主动推送可观测（2026-12-27）
+
+调度线程早就在推 digest/提醒，但网页此前只能看到「开没开」——推过什么、读了没
+全是黑箱。本次补上闭环：
+
+- **推送历史** `GET /agents/personal/push/history?limit=20`（1..100，非法值回落 20）：
+  按用户隔离返回最近 N 条主动推送 `{id, kind(digest|reminder), conversation_id,
+  created_at, summary, signature, read}`，另带 `unread` 总数与 `push` 视图
+  （与 `GET /agents/personal/push` 同形状）。条目只认两处 payload 标记：
+  `digest_signature`（日报）与 `reminder_fired`（到点提醒）；普通对话的助手回复
+  不会混进来（`test_history_ignores_ordinary_chat_messages`）。
+- **已读水位**：`personal_agent_conversations.last_read_message_id`（迁移
+  `migrations/add_personal_agent_conversation_read.py`，可空，NULL=从未读）。
+  `POST /agents/personal/conversations/<id>/read`（可选 `{message_id}`，缺省推到
+  最新一条）只取 max 不回退，属于别人的会话一律 404。会话列表的 `unread` 现在
+  按水位真实计算（契约层的 `Conversation.unread` 结构此前恒被宿主填 0）。
+- **网页**：聊天页顶部状态条（`src/pages/personal-agent/PushStatusBar.tsx`）展示
+  「开/关 · 每 N 分钟 · 上次推送 · 最近 3 条（含未读与跳转）」；开关 + 15/30/60
+  三档可改，保存时**先读完整 `settings` 再只覆盖 `push` 块**（后端对 settings
+  是整体替换，不合并会抹掉 `theme` 等其它键）。左侧会话列表用 Badge 显示未读；
+  打开会话（含刷新/直链）自动置读。
+- 验证：宿主 `tests/unit/api/test_personal_agent_push_history.py`（19 条：隔离 /
+  kind / 时间 / 已读翻面 / limit 收敛 / 跨用户 404 / 归一化 0·负数·1441 边界），
+  前端 `tests/unit/pages/personalAgentPush.test.tsx`（8 条：状态条渲染 / 历史 /
+  保存合并 settings / 关推 / 跳转）。
+
