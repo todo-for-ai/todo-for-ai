@@ -290,8 +290,7 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   / `SQLALCHEMY_MAX_OVERFLOW` 覆盖）：此前任何并发 >5 的请求都会 500；
 - 提醒与 digest 调度仍是单进程；
 - 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
-- 还没有 MCP 工具面、语音与多模态附件（图片虽已可上传、契约层也能渲染
-  `image`，但仍只以文字元数据进上下文——真正的 `image_url` 多模态段是下一步）；
+- 还没有 MCP 工具面与语音；多模态图片已落地（见下节，image_url 段 + 自动降级）；
   任务「删除/对外发送」类不可逆动作只有提示词层面的确认约束。
 
 ## 附件上传（2026-12-27）
@@ -310,3 +309,31 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   返回的 `attachment_ref` 整个塞进去）即可，正文由服务器读盘补进上下文——
   客户端**不能**伪造 `text_excerpt`。契约层 `attachments_as_context` 会把
   `file_ref` 渲染成「[附件] 文件#id，name（mime）。正文：…」。
+
+## 多模态看图（2026-12-27）
+
+图片不再只是「文件名进上下文」，而是真的以 `image_url` 段发给模型：
+
+- **契约层**（`personal_agent.platform.chat_service`）：`image_segments()` 把
+  带 `image_url`（`data:image/<mime>;base64,...`）的 `image` 附件转成
+  `{'type':'image_url','image_url':{'url':...}}` 段，和文本段一起构成该轮 user
+  消息的 content 数组。限制：**单张 ≤2MB、单轮最多 4 张**；超限的图不发段，
+  但在 `attachment_context` 里写明「[图片] 名字（本轮未发送：超过单张 2MB /
+  单轮 4 张上限）」，模型不会假装看过。
+- **历史折叠**：只有**最近一轮**的用户消息带 `image_url`；更早轮次一律回落
+  成 `[图片] 名字` 文本占位。二进制**不落库**（落库前 `_persistable_attachments`
+  剥掉 `image_url`/`data_uri`），避免每轮重传 base64 撑爆上下文与 token 预算。
+- **宿主**（`todo-for-ai-api-server/api/personal_agent_attachments.py`）：
+  `resolve_ref_for_chat` 读到 `image` 引用时读盘编码成 data URI（>2MB 不编码，
+  只保留 `size`）；`PlatformLLMPort._tool_aware_messages` 放行数组 content，
+  `complete()`/`stream()` 都支持多模态请求。
+- **自动降级**：上游 4xx 明确拒绝图片（错误信息命中 `image_url` / `vision` /
+  `multimodal` / `not supported` 等，且不是限流/鉴权）时，端口剥掉 `image_url`
+  段、以纯文本重发一次（流式在**首帧之前**判定，避免重复输出），并把
+  `multimodal_fallback=True` + `multimodal_fallback_reason` 随结果返回；契约层
+  `LLMResult.metadata` 透传，最终落进**助手消息 metadata**，前端/CLI 可以如实
+  提示「这一轮模型没看到图」。
+- 验证：`todo-for-ai-api-server/tests/unit/api/test_personal_agent_multimodal.py`
+  （payload 形状 / 4xx 降级 / 历史折叠 / 2MB 与 4 张边界）与契约层
+  `tests/test_chat_service.py`（`test_image_attachment_becomes_image_url_segment`
+  等 4 条）。
