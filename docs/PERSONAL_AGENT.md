@@ -290,5 +290,23 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   / `SQLALCHEMY_MAX_OVERFLOW` 覆盖）：此前任何并发 >5 的请求都会 500；
 - 提醒与 digest 调度仍是单进程；
 - 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
-- 还没有 MCP 工具面、语音与多模态附件；任务「删除/对外发送」类不可逆动作
-  只有提示词层面的确认约束。
+- 还没有 MCP 工具面、语音与多模态附件（图片虽已可上传、契约层也能渲染
+  `image`，但仍只以文字元数据进上下文——真正的 `image_url` 多模态段是下一步）；
+  任务「删除/对外发送」类不可逆动作只有提示词层面的确认约束。
+
+## 附件上传（2026-12-27）
+
+宿主侧新增 `POST/GET/DELETE /agents/personal/attachments`（`todo-for-ai-api-server/api/personal_agent_attachments.py`）：
+
+- multipart 字段 `file`，单文件 ≤10MB；白名单：图片 `png/jpg/webp/gif/bmp`、
+  `pdf`、纯文本与源码 `txt/md/json/csv/py/ts/html/…`。扩展名 + 魔数双重校验，
+  空文件 / 超大 / 伪装后缀一律 400 且不落盘、不建行。
+- 落盘 `uploads/personal/<user_id>/<yyyymm>/<uuid><ext>`（可用环境变量
+  `PERSONAL_AGENT_UPLOAD_ROOT` 覆盖根目录）；每用户保留 500 条，超出懒淘汰最旧。
+- 正文抽取：纯文本直读，PDF 用 `pypdf` 读前 60 页；截断 20k 字符存
+  `text_excerpt`（抽取失败不阻断上传，模型会被告知「未能抽取正文」）。
+- 下载只按 `(id, user_id)` 取行，他人一律 404；`?download=1` 走附件下载。
+- 对话接入：chat 的 `attachments` 传 `{type: "file_ref"|"image", id}`（或把上传
+  返回的 `attachment_ref` 整个塞进去）即可，正文由服务器读盘补进上下文——
+  客户端**不能**伪造 `text_excerpt`。契约层 `attachments_as_context` 会把
+  `file_ref` 渲染成「[附件] 文件#id，name（mime）。正文：…」。
