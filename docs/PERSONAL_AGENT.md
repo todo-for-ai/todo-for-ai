@@ -33,10 +33,11 @@
 | **接口契约 + 默认实现** | **独立仓库 `todo-for-ai/personal-agent-backend`**（`contracts` / `registry` / `memory` / `remote` / `platform`） | 约 2 000 行 |
 | 宿主适配 | `api/personal_agent_host.py`（绑定 ORM/记忆、认证映射、SSE/审计 hooks） | 约 130 行 |
 | 兼容薄壳 | `services/personal_agent*.py`（旧 `pa.*` 调用面转发） | 约 200 行 |
-| HTTP 端点（用户视角） | `api/agents/personal.py` | 17 端点（`unified_auth_required`） |
+| HTTP 端点（用户视角） | `api/agents/personal.py`（21）+ `personal_chat.py`（11）+ `personal_agent_attachments.py`（4） | 36 端点（`unified_auth_required`） |
 | HTTP 端点（运行时视角） | `api/agent_personal_runtime.py` | 4 端点（`ags_` 会话鉴权） |
 | 前端 | `todo-for-ai-webpage/src/api/personalAgent.ts` + `pages/PersonalAgent.tsx` + `pages/personal-agent/*` | 1 822 行 |
-| MCP | `todo-for-ai-mcp/src/api-client/personal-methods.ts` + `handlers/personal-handlers.ts` | 471 行 / 15 工具 |
+| MCP | `todo-for-ai-mcp/src/api-client/personal-methods.ts` + `handlers/personal-handlers.ts` | 384 + 272 行 / 19 工具（含 chat 与提醒） |
+| 跨端 E2E | `scripts/e2e_personal_agent.py`（父仓库） | 见 §「跨端一致性 E2E」 |
 | agent-runtime | `src/runtime/personal_agent_runtime.py` + `platform_client` 3 个方法 + 执行器注入 | 已接入（见 §7） |
 
 ## 3. 实测暴露的缺陷
@@ -290,5 +291,150 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   / `SQLALCHEMY_MAX_OVERFLOW` 覆盖）：此前任何并发 >5 的请求都会 500；
 - 提醒与 digest 调度仍是单进程；
 - 主动推送只支持单进程（多 worker 需外部 cron 打 digest 端点）；
-- 还没有 MCP 工具面、语音与多模态附件；任务「删除/对外发送」类不可逆动作
-  只有提示词层面的确认约束。
+- 还没有语音；MCP 工具面已补齐对话与提醒（见下文「跨端一致性 E2E」与 MCP 章节），
+  多模态图片已落地（见下节，image_url 段 + 自动降级）；
+  任务「删除/对外发送」类不可逆动作只有提示词层面的确认约束。
+
+## 附件上传（2026-12-27）
+
+宿主侧新增 `POST/GET/DELETE /agents/personal/attachments`（`todo-for-ai-api-server/api/personal_agent_attachments.py`）：
+
+- multipart 字段 `file`，单文件 ≤10MB；白名单：图片 `png/jpg/webp/gif/bmp`、
+  `pdf`、纯文本与源码 `txt/md/json/csv/py/ts/html/…`。扩展名 + 魔数双重校验，
+  空文件 / 超大 / 伪装后缀一律 400 且不落盘、不建行。
+- 落盘 `uploads/personal/<user_id>/<yyyymm>/<uuid><ext>`（可用环境变量
+  `PERSONAL_AGENT_UPLOAD_ROOT` 覆盖根目录）；每用户保留 500 条，超出懒淘汰最旧。
+- 正文抽取：纯文本直读，PDF 用 `pypdf` 读前 60 页；截断 20k 字符存
+  `text_excerpt`（抽取失败不阻断上传，模型会被告知「未能抽取正文」）。
+- 下载只按 `(id, user_id)` 取行，他人一律 404；`?download=1` 走附件下载。
+- 对话接入：chat 的 `attachments` 传 `{type: "file_ref"|"image", id}`（或把上传
+  返回的 `attachment_ref` 整个塞进去）即可，正文由服务器读盘补进上下文——
+  客户端**不能**伪造 `text_excerpt`。契约层 `attachments_as_context` 会把
+  `file_ref` 渲染成「[附件] 文件#id，name（mime）。正文：…」。
+
+## 多模态看图（2026-12-27）
+
+图片不再只是「文件名进上下文」，而是真的以 `image_url` 段发给模型：
+
+- **契约层**（`personal_agent.platform.chat_service`）：`image_segments()` 把
+  带 `image_url`（`data:image/<mime>;base64,...`）的 `image` 附件转成
+  `{'type':'image_url','image_url':{'url':...}}` 段，和文本段一起构成该轮 user
+  消息的 content 数组。限制：**单张 ≤2MB、单轮最多 4 张**；超限的图不发段，
+  但在 `attachment_context` 里写明「[图片] 名字（本轮未发送：超过单张 2MB /
+  单轮 4 张上限）」，模型不会假装看过。
+- **历史折叠**：只有**最近一轮**的用户消息带 `image_url`；更早轮次一律回落
+  成 `[图片] 名字` 文本占位。二进制**不落库**（落库前 `_persistable_attachments`
+  剥掉 `image_url`/`data_uri`），避免每轮重传 base64 撑爆上下文与 token 预算。
+- **宿主**（`todo-for-ai-api-server/api/personal_agent_attachments.py`）：
+  `resolve_ref_for_chat` 读到 `image` 引用时读盘编码成 data URI（>2MB 不编码，
+  只保留 `size`）；`PlatformLLMPort._tool_aware_messages` 放行数组 content，
+  `complete()`/`stream()` 都支持多模态请求。
+- **自动降级**：上游 4xx 明确拒绝图片（错误信息命中 `image_url` / `vision` /
+  `multimodal` / `not supported` 等，且不是限流/鉴权）时，端口剥掉 `image_url`
+  段、以纯文本重发一次（流式在**首帧之前**判定，避免重复输出），并把
+  `multimodal_fallback=True` + `multimodal_fallback_reason` 随结果返回；契约层
+  `LLMResult.metadata` 透传，最终落进**助手消息 metadata**，前端/CLI 可以如实
+  提示「这一轮模型没看到图」。
+- 验证：`todo-for-ai-api-server/tests/unit/api/test_personal_agent_multimodal.py`
+  （payload 形状 / 4xx 降级 / 历史折叠 / 2MB 与 4 张边界）与契约层
+  `tests/test_chat_service.py`（`test_image_attachment_becomes_image_url_segment`
+  等 4 条）。
+
+## 主动推送可观测（2026-12-27）
+
+调度线程早就在推 digest/提醒，但网页此前只能看到「开没开」——推过什么、读了没
+全是黑箱。本次补上闭环：
+
+- **推送历史** `GET /agents/personal/push/history?limit=20`（1..100，非法值回落 20）：
+  按用户隔离返回最近 N 条主动推送 `{id, kind(digest|reminder), conversation_id,
+  created_at, summary, signature, read}`，另带 `unread` 总数与 `push` 视图
+  （与 `GET /agents/personal/push` 同形状）。条目只认两处 payload 标记：
+  `digest_signature`（日报）与 `reminder_fired`（到点提醒）；普通对话的助手回复
+  不会混进来（`test_history_ignores_ordinary_chat_messages`）。
+- **已读水位**：`personal_agent_conversations.last_read_message_id`（迁移
+  `migrations/add_personal_agent_conversation_read.py` + `migrations/versions/
+  20261227_000048_...`（部署侧 `migrate.py up` 按 versions 目录跑，**只写脚本
+  不登记的话生产永远加不上列**）；可空，NULL=从未读）。
+  `POST /agents/personal/conversations/<id>/read`（可选 `{message_id}`，缺省推到
+  最新一条）只取 max 不回退，属于别人的会话一律 404。`message_id` 只认**本会话
+  里真实存在**的消息：传别的会话/往后不存在的 id 会被忽略并退回「推到最新」，
+  否则水位会顶到未来、之后真到的推送永远算已读（`test_read_ignores_message_from_another_conversation`）。
+  会话列表的 `unread` 现在按水位真实计算（契约层的 `Conversation.unread` 结构
+  此前恒被宿主填 0），且整页**一条 SQL** 算完（`conversation_unread_map`，避免
+  50 个会话 50 次 count()）；只数 `role='assistant'`，自己发的话不算未读。
+- **网页**：聊天页顶部状态条（`src/pages/personal-agent/PushStatusBar.tsx`）展示
+  「开/关 · 每 N 分钟 · 上次推送 · 最近 3 条（含未读与跳转）」；开关 + 15/30/60
+  三档可改，保存时**先读完整 `settings` 再只覆盖 `push` 块**（后端对 settings
+  是整体替换，不合并会抹掉 `theme` 等其它键）。左侧会话列表用 Badge 显示未读；
+  打开会话（含刷新/直链）与**发言成功后**都会置读（否则刚看完的助手回复会把
+  列表挂上红点），置读后 `refreshSignal` 通知状态条重拉、未读计数立刻归零。
+- 验证：宿主 `tests/unit/api/test_personal_agent_push_history.py`（21 条：隔离 /
+  kind / 时间 / 已读翻面 / limit 收敛 / 跨用户 404 / 越界 message_id 不外溢 /
+  自己消息不计未读 / 归一化 0·负数·1441 边界），前端
+  `tests/unit/pages/personalAgentPush.test.tsx`（9 条：状态条渲染 / 历史 /
+  保存合并 settings / 关推 / 跳转 / refreshSignal 重拉）。
+
+
+## 跨端一致性 E2E（2026-12-27）
+
+网页、CLI（Nova）、MCP 三端共用 `/agents/personal/*` 一套契约，但此前没有任何自动化
+验证「同一会话换个端接着说话，消息是否仍连续」。手工点网页只能证明前端没坏，证明不了
+契约对不同客户端一致。为此在父仓库加了 `scripts/e2e_personal_agent.py`。
+
+**脚本**：`scripts/e2e_personal_agent.py`（只打 loopback，非 127.0.0.1/localhost 直接
+拒绝执行；token 只打印长度）。
+
+```bash
+# 最常用：全量（需要可用模型；不支持 vision/工具也能跑，只跳对应断言）
+python3 scripts/e2e_personal_agent.py
+
+# CI / 无模型：跳过需要真实模型的两段
+python3 scripts/e2e_personal_agent.py --skip-llm
+
+# 只探活，不写任何数据（validate 命令用它）
+python3 scripts/e2e_personal_agent.py --skip-llm --dry-run
+
+# 用已取好的 JWT（避免每次建游客会话）
+python3 scripts/e2e_personal_agent.py --token-file /tmp/t4ai_jwt.txt
+```
+
+**覆盖 7 段、16 项断言**（全量）：
+
+| # | 段落 | 断言要点 |
+|---|---|---|
+| 1 | provision | `GET /agents/personal` → 200，含 `settings`/`persona` |
+| 2–3 | 跨端续聊 | 网页发一句 → CLI 带同一 `conversation_id` 接一句 → `GET /conversations/<id>/messages` 断言 4 条、id 递增、role 严格 `user/assistant` 交替 |
+| 4 | 附件 | multipart 上传 `.txt` → `attachment_ref` 回带 → 列表可见 → 把 ref 塞进 chat，断言模型复述文件内**唯一标记**（证明正文真进了上下文）→ 删除清理 |
+| 5 | 提醒 | 建（返回 `fire_at_local`/`seconds_left`）→ 列表可见 → 取消后 `status=cancelled` |
+| 6 | insights | 返回 `window_days/conversations/messages/tokens/tools/reminders/latency_ms/activity` 全字段 |
+| 7 | 错误路径 | 空 `text` → 400；越界 `conversation_id` → 4xx（不能被当成新会话静默创建） |
+
+退出码：`0` 全过（SKIP 不算失败）；`1` 有 FAIL，末尾打印 FAIL 清单。每次跑都会打印
+会话 id 与消息 id（如 `conversation #75 的消息 id = [157,158,159,160]`），可在网页或
+CLI 打开同一会话人工复核。
+
+**最近运行输出（2026-12-27 08:51 实测）**：
+
+```
+[2][3] chat + 跨端续聊
+  PASS  chat[web] → 200 — conversation #75 · user #157 · assistant #158 status=done
+  PASS  chat[cli] → 200 — conversation #75 · user #159 · assistant #160 status=done
+  PASS  cross-client 会话含 4 条消息且顺序正确 — conversation #75 共 4 条：
+        [157, 158, 159, 160] roles=['user','assistant','user','assistant']
+[4] attachment
+  PASS  chat[attach] → 200 — conversation #76 · user #161 · assistant #162
+  PASS  attachment 正文进入模型上下文（回答含文件内唯一标记） — 复述 E2E-6243d1db
+[7] error-path
+  PASS  chat 空 text → 400 — HTTP 400 text is required
+  PASS  chat 越界 conversation_id → 4xx — HTTP 404 conversation not found
+
+结果：PASS 16 / FAIL 0 / SKIP 0（共 16 项），耗时 6.9s   判定：通过
+```
+
+`--skip-llm` 跑法：`PASS 11 / FAIL 0 / SKIP 2`（跳过两轮发言与附件进上下文）；
+`--dry-run` 跑法：只探测到无 token 的 `chat/status` 返回 401 即判定服务在线。
+
+**已知坑（已修）**：本地 API 由 pm2 常驻（`PM2_HOME=<仓库>/.todo-for-ai-pm2`），进程
+不热重载。附件/会话路由是后加的，若服务启动早于路由文件 mtime，请求会 404——改完宿主
+代码后需 `PM2_HOME=<仓库>/.todo-for-ai-pm2 pm2 restart todo-for-ai-api` 再跑本脚本
+（脚本对此不做自动重启，避免 CI 里动别人的服务）。
