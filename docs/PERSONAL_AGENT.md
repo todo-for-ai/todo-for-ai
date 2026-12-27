@@ -350,17 +350,25 @@ requirements 的文件名（装好后要 force-reinstall，否则 site-packages 
   `digest_signature`（日报）与 `reminder_fired`（到点提醒）；普通对话的助手回复
   不会混进来（`test_history_ignores_ordinary_chat_messages`）。
 - **已读水位**：`personal_agent_conversations.last_read_message_id`（迁移
-  `migrations/add_personal_agent_conversation_read.py`，可空，NULL=从未读）。
+  `migrations/add_personal_agent_conversation_read.py` + `migrations/versions/
+  20261227_000048_...`（部署侧 `migrate.py up` 按 versions 目录跑，**只写脚本
+  不登记的话生产永远加不上列**）；可空，NULL=从未读）。
   `POST /agents/personal/conversations/<id>/read`（可选 `{message_id}`，缺省推到
-  最新一条）只取 max 不回退，属于别人的会话一律 404。会话列表的 `unread` 现在
-  按水位真实计算（契约层的 `Conversation.unread` 结构此前恒被宿主填 0）。
+  最新一条）只取 max 不回退，属于别人的会话一律 404。`message_id` 只认**本会话
+  里真实存在**的消息：传别的会话/往后不存在的 id 会被忽略并退回「推到最新」，
+  否则水位会顶到未来、之后真到的推送永远算已读（`test_read_ignores_message_from_another_conversation`）。
+  会话列表的 `unread` 现在按水位真实计算（契约层的 `Conversation.unread` 结构
+  此前恒被宿主填 0），且整页**一条 SQL** 算完（`conversation_unread_map`，避免
+  50 个会话 50 次 count()）；只数 `role='assistant'`，自己发的话不算未读。
 - **网页**：聊天页顶部状态条（`src/pages/personal-agent/PushStatusBar.tsx`）展示
   「开/关 · 每 N 分钟 · 上次推送 · 最近 3 条（含未读与跳转）」；开关 + 15/30/60
   三档可改，保存时**先读完整 `settings` 再只覆盖 `push` 块**（后端对 settings
   是整体替换，不合并会抹掉 `theme` 等其它键）。左侧会话列表用 Badge 显示未读；
-  打开会话（含刷新/直链）自动置读。
-- 验证：宿主 `tests/unit/api/test_personal_agent_push_history.py`（19 条：隔离 /
-  kind / 时间 / 已读翻面 / limit 收敛 / 跨用户 404 / 归一化 0·负数·1441 边界），
-  前端 `tests/unit/pages/personalAgentPush.test.tsx`（8 条：状态条渲染 / 历史 /
-  保存合并 settings / 关推 / 跳转）。
+  打开会话（含刷新/直链）与**发言成功后**都会置读（否则刚看完的助手回复会把
+  列表挂上红点），置读后 `refreshSignal` 通知状态条重拉、未读计数立刻归零。
+- 验证：宿主 `tests/unit/api/test_personal_agent_push_history.py`（21 条：隔离 /
+  kind / 时间 / 已读翻面 / limit 收敛 / 跨用户 404 / 越界 message_id 不外溢 /
+  自己消息不计未读 / 归一化 0·负数·1441 边界），前端
+  `tests/unit/pages/personalAgentPush.test.tsx`（9 条：状态条渲染 / 历史 /
+  保存合并 settings / 关推 / 跳转 / refreshSignal 重拉）。
 
