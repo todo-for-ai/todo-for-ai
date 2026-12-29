@@ -8,17 +8,24 @@
     ssh landui-001 'python3 /tmp/prune.py --apply'  # 真正删除 + 清悬挂层
 
 判定规则（保守优先，宁可不删也不误删）：
-  1. 运行中容器引用的 repo:tag / image ID 永不删除；
-  2. 同一 repository 按 **image ID** 分组，创建时间最新的那一版 ID 的所有 tag 全部保留
-     （latest、版本号、构建号等别名一个不动，避免打破其他项目的 pull/run 习惯）；
-  3. 只删除指向「更旧 image ID」的 tag —— 这才是真正占空间的旧版本；
-     名为 `latest` 的 tag 永不删除（它是同项目默认拉取引用，删了会打破别人的 docker pull）；
-  4. `docker rmi` 失败（共享层 / 仍被引用）只记录 skip，绝不删容器、volume 或 build cache；
-  5. 最后 `docker image prune -f` 只清 dangling 层。
+
+  1. 运行中容器引用的 repo:tag 和 image ID 永不删除；
+  2. `latest` tag 永不删除，且它指向的 image ID 上的所有 tag 一并保留
+     （不打破其他项目 `docker pull` 的默认引用）；
+  3. 「最新一版」按 **tag 名里的版本号** 判定：把 tag 中的数字段取出比较
+     （`20261230-001` → (20261230, 1)，`v0.6.17` → (0, 6, 17)），取最大者，
+     它的 image ID 上的所有 tag 保留；其余指向更旧 ID 的 tag 才删除；
+  4. 一个 repository 的 tag 全都解析不出数字、且没有 latest 时**跳过该 repo**
+     （无法判断新旧，不赌）；
+  5. 不使用 `docker images` / `image inspect` 的时间戳：实测同一批构建的镜像
+     `.Created` 完全相同、ID 也无序，按时间排序会把旧版误当最新版；
+  6. `docker rmi` 失败（共享层 / 仍被引用）只记录 skip，绝不删容器、volume、build cache；
+     最后只 `docker image prune -f` 清 dangling 层。
 
 退出码：正常 0；若发现运行中容器引用的镜像消失则返回 1（清理误伤告警）。
 """
 
+import re
 import subprocess
 import sys
 
@@ -32,17 +39,17 @@ def sh(cmd):
 def image_rows():
     out = sh([
         "docker", "images",
-        "--format", "{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.CreatedAt}}",
+        "--format", "{{.ID}}\t{{.Repository}}\t{{.Tag}}",
     ]).stdout
     rows = []
     for line in out.splitlines():
         parts = line.split("\t")
-        if len(parts) != 4:
+        if len(parts) != 3:
             continue
-        img_id, repo, tag, created = (p.strip() for p in parts)
+        img_id, repo, tag = (p.strip() for p in parts)
         if repo == "<none>" or tag == "<none>":
             continue  # dangling 交给 docker image prune
-        rows.append({"id": img_id, "repo": repo, "tag": tag, "created": created})
+        rows.append({"id": img_id[:8], "repo": repo, "tag": tag})
     return rows
 
 
@@ -75,6 +82,26 @@ def df_images():
     return "(docker system df 无 Images 行)"
 
 
+def version_key(tag):
+    """tag 里的数字段元组；解析不出数字返回 None（不参与新旧比较）。"""
+    nums = re.findall(r"\d+", tag)
+    if not nums:
+        return None
+    return tuple(int(n) for n in nums)
+
+
+def ids_keys(items):
+    """每个 image ID 取它名下 tag 里最大的版本键（无数字 tag 记为 (-1,)）。"""
+    ids = {}
+    for r in items:
+        key = version_key(r["tag"])
+        ck = (-1,) if key is None else key
+        best = ids.get(r["id"])
+        if best is None or ck > best:
+            ids[r["id"]] = ck
+    return ids
+
+
 def main():
     refs = running_refs()
     prot_ids = running_ids()
@@ -82,42 +109,49 @@ def main():
     before_tags = image_count()
     before_df = df_images()
 
+    # 按短名分组：`agent-email-backend:ci` 与 `ghcr.io/x/agent-email-backend:v0.6.17`
+    # 是同一个镜像的两种写法，按全名分组会把它们当成两个仓库而互相看不见。
     by_repo = {}
     for r in rows:
-        by_repo.setdefault(r["repo"], []).append(r)
+        by_repo.setdefault(r["repo"].split("/")[-1], []).append(r)
 
     plan = []
-    skipped_latest = []
+    skipped_repos = []
     for repo, items in by_repo.items():
-        # 稳定排序：创建时间倒序，同秒时按 ID 作次序键，避免「谁是最新」在两次运行间漂移
-        items.sort(key=lambda x: (x["created"], x["id"]), reverse=True)
-        newest_id = items[0]["id"][:8]
-        # 保留集合：① 运行中容器实际使用的 ID ② 该 repo 最新一版的 ID ③ latest 指向的 ID
-        # （三者都留，是因为删 latest 会打破别人的默认 pull，删最新版又违背「只留最新一版」的初衷）
-        keep_ids = {r["id"][:8] for r in items} & prot_ids
-        keep_ids.add(newest_id)
-        for r in items:
-            if r["tag"] == "latest":
-                keep_ids.add(r["id"][:8])
-        keep_refs = {f'{repo}:{r["tag"]}' for r in items} & refs
-        for r in items:
-            ref = f'{repo}:{r["tag"]}'
-            rid = r["id"][:8]
-            if rid in keep_ids or ref in keep_refs:
-                continue
-            if r["tag"] == "latest":
-                skipped_latest.append(ref)
-                continue
-            plan.append((ref, rid, sorted(keep_ids)[0]))
+        keys = ids_keys(items)
+        keep_ids = {r["id"] for r in items} & prot_ids
+        has_latest = any(r["tag"] == "latest" for r in items)
 
-    print(f"镜像 tag 数 {before_tags}，repository {len(by_repo)}，"
+        if all(k == (-1,) for k in keys.values()):
+            skipped_repos.append(repo)
+            continue  # tags 全无数字版本号：无法判定新旧，整个 repo 不动
+
+        # 最新一版：版本键最大者（并列时按 ID 取大，保证两次运行结果一致）
+        newest_id = max(sorted(keys), key=lambda i: (keys[i], i))
+        keep_ids.add(newest_id)
+        # latest 指向的 ID 上的所有 tag 一并保留
+        for r in items:
+            if r["tag"] == "latest":
+                keep_ids.add(r["id"])
+
+        # tag 的完整名字可能带 registry 前缀（ghcr.io/x/app:tag 与 app:tag），
+        # 一律按原始全名拼 ref，短名只用于分组
+        keep_refs = {f'{r["repo"]}:{r["tag"]}' for r in items} & refs
+        for r in items:
+            ref = f'{r["repo"]}:{r["tag"]}'
+            if r["id"] in keep_ids or ref in keep_refs:
+                continue
+            plan.append((ref, r["id"], newest_id))
+
+    print(f"镜像 tag 数 {before_tags}，repository(按短名) {len(by_repo)}，"
           f"运行中容器保护 ref {len(refs)} 个 / image ID {len(prot_ids)} 个")
     print(f"清理前 docker system df：{before_df}")
 
+    if skipped_repos:
+        print(f"跳过（tag 无数字版本号，无法判定新旧）：{', '.join(sorted(skipped_repos))}")
     if not plan:
         print("无需清理：每个 repository 只剩最新一版镜像 ID")
-    if skipped_latest:
-        print(f"保留 latest 别名（指向较旧 ID，属该项目的默认拉取引用）：{', '.join(sorted(skipped_latest))}")
+
     removed = 0
     for ref, old_id, keep_id in sorted(plan):
         if not APPLY:
