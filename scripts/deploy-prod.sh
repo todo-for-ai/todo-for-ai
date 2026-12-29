@@ -223,22 +223,15 @@ if [ "$PRUNE" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------- 清理：未使用旧镜像
+# 判定在 scripts/prune-prod-images.py 里（已由 scripts/test-prune-prod-images.sh 在隔离 dockerd 上验证）：
+# 每个 repository 只留最新一版 ID / 运行中容器用到的 ID / latest 指向的 ID 的所有 tag，其余旧版本 tag 删除；
+# 运行中容器引用、latest 别名、其他项目的 tag 一律不动。
 if [ "$PRUNE" -eq 1 ]; then
-  log "清理生产旧镜像（仅未运行容器的镜像，每个仓库留最新 1 个 tag）"
-  remote "set -e
-    in_use=\$(docker ps --format '{{.Image}}' | sort -u)
-    docker images --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedAt}}' | while read -r repo_tag id created; do
-      case \"\$repo_tag\" in <none>:*) continue;; esac
-      echo \"\$in_use\" | grep -Fxq \"\$repo_tag\" && continue
-      echo \"\$id \$repo_tag \$created\"
-    done | sort | awk '{id=\$1; tag=\$2; if (seen[id]++) print tag}' > /tmp/tfa-old-images.txt
-    while read -r tag; do
-      [ -n \"\$tag\" ] || continue
-      if docker rmi \"\$tag\" >/dev/null 2>&1; then echo \"removed \$tag\"; else echo \"skip \$tag (in use or shared layers)\"; fi
-    done < /tmp/tfa-old-images.txt
-    rm -f /tmp/tfa-old-images.txt
-    docker image prune -f >/dev/null 2>&1 || true
-    echo '--- 剩余镜像数:'; docker images -q | wc -l"
+  log "清理生产旧镜像（每个 repository 只保留最新一版，运行中容器与 latest 引用不动）"
+  scp -q -o BatchMode=yes -o ConnectTimeout=25 \
+    "$ROOT/scripts/prune-prod-images.py" "$HOST:/tmp/tfa-prune-images.py"
+  remote "python3 /tmp/tfa-prune-images.py --apply; rm -f /tmp/tfa-prune-images.py"
+  ok "镜像清理执行完毕（明细见上）"
 fi
 
 # ---------------------------------------------------------------- 线上验收
