@@ -43,7 +43,9 @@ scp/rsync → landui-001
 生产 `/data` 已用接近 90%，所以每轮发布后自动清理：
 
 - `/data/todo-for-ai/backups`：`web-*.tgz`、`api-src-*.tgz` 各留**最新 1 份**；数据库转储 `todo_for_ai-db-*.sql.gz` 留最近 **3 份**（它不随每次发布会话产生、压缩比高、恢复价值大）。
-- 服务器 Docker 镜像：删除**未被任何运行中容器引用**的旧 tag，每个仓库只留最新一个；`docker rmi` 失败（共享层/仍被引用）就跳过，不强行删；末尾 `docker image prune -f` 清悬挂层。
+- 服务器 Docker 镜像（`scripts/prune-prod-images.py`）：按 **tag 里的数字段**比新旧（`20261230-001`、`v0.6.17`），**最新一版 image ID 上的所有 tag 保留**；运行中容器实际使用的 image ID 与 `latest` 指向的 ID 永不删除；tag 全无数字版本号的仓库整体跳过（不赌）。`docker rmi` 失败（共享层/仍被引用）只记 skip，末尾 `docker image prune -f` 清悬挂层；结束校验 `docker ps` 引用的镜像全部仍在（`CHECK_OK`），丢了返回 1。
+  - **不要用 `.Created` 时间戳判新旧**：实测同一批构建的镜像 `.Created` 完全相同、ID 无序，按时间排序会把旧版误当最新版（隔离自测里旧 tag 一直没被删）。
+  - 隔离自测：`bash scripts/test-prune-prod-images.sh`（临时 dockerd，不开端口），11 条断言覆盖「旧版被删 / latest 与同版别名保留 / 运行中镜像保留 / 无版本号仓库整体跳过 / registry 全名与短名混写」。
 - GHCR 远程包清理目前**不可用**：本机 gh 令牌缺 `read:packages` 权限（`gh api 'orgs/todo-for-ai/packages?package_type=container'` 返回 403），需要用户在 GitHub 侧授权后另行处理。
 
 ## 回滚
