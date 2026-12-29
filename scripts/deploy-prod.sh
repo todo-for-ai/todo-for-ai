@@ -230,7 +230,9 @@ if [ "$PRUNE" -eq 1 ]; then
   log "清理生产旧镜像（每个 repository 只保留最新一版，运行中容器与 latest 引用不动）"
   scp -q -o BatchMode=yes -o ConnectTimeout=25 \
     "$ROOT/scripts/prune-prod-images.py" "$HOST:/tmp/tfa-prune-images.py"
-  remote "python3 /tmp/tfa-prune-images.py --apply; rm -f /tmp/tfa-prune-images.py"
+  # 清理脚本发现运行中容器引用丢失会返回 1，这里必须看退出码而不是只看输出
+  remote 'python3 /tmp/tfa-prune-images.py --apply; rc=$?; rm -f /tmp/tfa-prune-images.py; exit $rc' \
+    || die "镜像清理脚本失败（运行中容器引用的镜像可能已丢失，见上方输出）"
   ok "镜像清理执行完毕（明细见上）"
 fi
 
@@ -248,7 +250,9 @@ if [ "$TARGET" != "backend" ] && [ -n "$WEB_BUNDLE" ]; then
   ok "线上 js md5 与本地构建一致：$LIVE_MD5"
 fi
 
-curl -fsS -m 20 "$PUBLIC_BASE/todo-for-ai/api/v1/health" | grep -q '"status":"healthy"' || die "公网健康接口不健康"
+# 后端返回的是格式化 JSON（`"status": "healthy"` 带空格），不能按紧凑写法 grep
+HEALTH_JSON="$(curl -fsS -m 20 "$PUBLIC_BASE/todo-for-ai/api/v1/health")" || die "公网健康接口请求失败"
+printf '%s' "$HEALTH_JSON" | grep -q '"status": *"healthy"' || die "公网健康接口不健康：$HEALTH_JSON"
 ok "公网 API health=healthy"
 
 log "发布完成"
