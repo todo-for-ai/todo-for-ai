@@ -62,6 +62,12 @@ docker tag demo/app:v2 demo/app:20261230-001
 docker build -q -t demo/legacy:v1 -f "$SANDBOX/Dockerfile.v1" "$SANDBOX" >/dev/null
 docker tag demo/legacy:v1 demo/legacy:latest
 docker build -q -t demo/legacy:v2-20261230 -f "$SANDBOX/Dockerfile.v2" "$SANDBOX" >/dev/null
+# 仓库里全部 tag 都没有数字版本号（无 latest 也无从判定新旧，必须整体跳过，一个新 tag 都不能删）
+docker build -q -t demo/wordless:blue -f "$SANDBOX/Dockerfile.v1" "$SANDBOX" >/dev/null
+docker build -q -t demo/wordless:green -f "$SANDBOX/Dockerfile.v2" "$SANDBOX" >/dev/null
+# registry 全名 + 短名混用（同一个仓库的两种写法，必须当成一组比较版本）
+docker tag demo/app:v1 ghcr.example.org/acme/app:v1
+docker tag demo/app:v2 ghcr.example.org/acme/app:v2
 # 运行中容器引用唯一的镜像（沙箱里没有 alpine，用构建好的 v2 做源）
 docker tag demo/legacy:v2-20261230 demo/runner:latest
 CID="$(docker run -d --network none demo/runner:latest sleep 300)"
@@ -85,4 +91,8 @@ docker image inspect demo/app:v2 >/dev/null 2>&1 && echo "OK 同版别名 demo/a
 docker image inspect demo/runner:latest >/dev/null 2>&1 && echo "OK 运行中容器的镜像 demo/runner:latest 仍在" || echo "FAIL 运行中镜像被误删"
 docker image inspect demo/legacy:latest >/dev/null 2>&1 && echo "OK 旧版上的 latest 别名被保留（不打破默认拉取）" || echo "FAIL 旧版 latest 被误删"
 docker image inspect demo/legacy:v1 >/dev/null 2>&1 && echo "OK latest 指向的旧版 ID 被整体保留" || echo "FAIL latest 指向的旧版被删"
+docker image inspect demo/app:20261230-001 >/dev/null 2>&1 && echo "OK 最新版的构建号别名 demo/app:20261230-001 仍在" || echo "FAIL 最新版构建号别名被误删"
+docker image inspect ghcr.example.org/acme/app:v1 >/dev/null 2>&1 && echo "FAIL registry 全名的旧版没删" || echo "OK registry 全名+短名混写时旧版被删"
+docker image inspect ghcr.example.org/acme/app:v2 >/dev/null 2>&1 && echo "OK registry 全名的当前版仍在" || echo "FAIL registry 全名的当前版被误删"
+docker image inspect demo/wordless:blue >/dev/null 2>&1 && docker image inspect demo/wordless:green >/dev/null 2>&1 && echo "OK 无版本号 tag 的仓库被整体跳过" || echo "FAIL 无版本号仓库被误删"
 docker inspect -f '{{.State.Running}}' "$CID" | grep -qx true && echo "OK 容器仍在运行" || echo "FAIL 容器被杀"
