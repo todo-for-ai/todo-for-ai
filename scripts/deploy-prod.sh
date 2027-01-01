@@ -192,7 +192,11 @@ if [ -n "$MIGRATIONS" ]; then
   scp -q -o BatchMode=yes -o ConnectTimeout=25 \
     "$ROOT/scripts/run-api-migrations.py" "$HOST:/tmp/tfa-run-migrations.py"
   IFS=',' read -ra MIG <<< "$MIGRATIONS"
-  remote "cd '$API_DIR' && '$VENV'/bin/python3 /tmp/tfa-run-migrations.py ${MIG[*]}" \
+  # 生产配置全在 /opt/todo-for-ai/app.env（systemd EnvironmentFile）：显式 source 后
+  # 再跑迁移器。不 source 时 app.py 会退回默认的 root@localhost，MySQL 直接 1045 拒绝
+  # （2027-01-02 实测：迁移失败但源码已覆盖，服务未重启）。
+  remote "set -a && . '$API_DIR/../app.env' && set +a \
+    && cd '$API_DIR' && '$VENV'/bin/python3 /tmp/tfa-run-migrations.py ${MIG[*]}" \
     || die "迁移失败：$MIGRATIONS（服务尚未重启，旧进程仍在跑；修复后重跑本脚本）"
   remote "rm -f /tmp/tfa-run-migrations.py" || true
   ok "迁移完成：$MIGRATIONS"
