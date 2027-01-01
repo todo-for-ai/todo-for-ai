@@ -19,6 +19,7 @@
 #   WEB_DIR=/data/todo-for-ai/web
 #   API_DIR=/opt/todo-for-ai/src/todo-for-ai-api-server
 #   BACKUP_DIR=/data/todo-for-ai/backups
+#   APP_ENV=/opt/todo-for-ai/app.env   # 生产配置（systemd EnvironmentFile，迁移前会 source）
 #   VENV=/data/todo-for-ai/venv
 #   SERVICE=todo4ai-api
 #   PUBLIC_BASE=https://todo.myaigchub.cn
@@ -35,6 +36,7 @@ HOST="${DEPLOY_HOST:-landui-001}"
 WEB_DIR="${WEB_DIR:-/data/todo-for-ai/web}"
 API_DIR="${API_DIR:-/opt/todo-for-ai/src/todo-for-ai-api-server}"
 BACKUP_DIR="${BACKUP_DIR:-/data/todo-for-ai/backups}"
+APP_ENV="${APP_ENV:-/opt/todo-for-ai/app.env}"
 VENV="${VENV:-/data/todo-for-ai/venv}"
 SERVICE="${SERVICE:-todo4ai-api}"
 PUBLIC_BASE="${PUBLIC_BASE:-https://todo.myaigchub.cn}"
@@ -77,6 +79,14 @@ trap 'rm -rf "$WORK"' EXIT
 log "前置检查：SSH 连通性 / 分支状态"
 remote 'echo ok' >/dev/null 2>&1 || die "无法 ssh 到 $HOST（检查 SSH 别名或网络）"
 ok "SSH $HOST 可达"
+
+# 带迁移发布时先验证 APP_ENV 可 source：必须发生在任何远端写操作（覆盖源码）之前，
+# 否则会出现「源码已覆盖、迁移失败、服务未重启」的半发布状态（2027-01-02 实测踩过）。
+if [ -n "$MIGRATIONS" ] && [ "$TARGET" != "frontend" ]; then
+  remote "test -r '$APP_ENV' && set -a && . '$APP_ENV' && set +a && echo APP_ENV_OK" >/dev/null 2>&1 \
+    || die "迁移前置检查失败：$APP_ENV 不存在，或当前 SSH 用户不可读/不可 source"
+  ok "生产配置 $APP_ENV 可读"
+fi
 
 need_repo() {
   local repo="$1" name="$2"
@@ -184,7 +194,7 @@ if [ "$TARGET" != "frontend" ]; then
 fi
 
 # ---------------------------------------------------------------- 可选迁移
-# 顺序：后端源码已覆盖 → 跑迁移 → 重启，保证新代码启动前表结构就位。
+# 顺序：前置检查 $APP_ENV → 后端源码覆盖 → 跑迁移 → 重启，保证新代码启动前表结构就位。
 # 迁移器 scripts/run-api-migrations.py 是本脚本的配套文件，临时传到服务器 /tmp，用完即删。
 if [ -n "$MIGRATIONS" ]; then
   [ "$TARGET" = "frontend" ] && die "--migrate 需要同时发布后端，请用 --target=backend 或全量"
@@ -192,10 +202,11 @@ if [ -n "$MIGRATIONS" ]; then
   scp -q -o BatchMode=yes -o ConnectTimeout=25 \
     "$ROOT/scripts/run-api-migrations.py" "$HOST:/tmp/tfa-run-migrations.py"
   IFS=',' read -ra MIG <<< "$MIGRATIONS"
-  # 生产配置全在 /opt/todo-for-ai/app.env（systemd EnvironmentFile）：显式 source 后
-  # 再跑迁移器。不 source 时 app.py 会退回默认的 root@localhost，MySQL 直接 1045 拒绝
-  # （2027-01-02 实测：迁移失败但源码已覆盖，服务未重启）。
-  remote "set -a && . '$API_DIR/../app.env' && set +a \
+  # 生产配置全在 $APP_ENV（systemd EnvironmentFile）：显式 source 后再跑迁移器。不 source
+  # 时 app.py 会退回默认的 root@localhost，MySQL 直接 1045 拒绝（2027-01-02 实测）。
+  # 注意不要用 "$API_DIR/../app.env" 这种相对推导：API_DIR 在 /opt/todo-for-ai/src/ 下，
+  # 上一级是 src/ 而非 /opt/todo-for-ai/，会指向不存在的文件。
+  remote "set -a && . '$APP_ENV' && set +a \
     && cd '$API_DIR' && '$VENV'/bin/python3 /tmp/tfa-run-migrations.py ${MIG[*]}" \
     || die "迁移失败：$MIGRATIONS（服务尚未重启，旧进程仍在跑；修复后重跑本脚本）"
   remote "rm -f /tmp/tfa-run-migrations.py" || true
