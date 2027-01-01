@@ -204,3 +204,50 @@ S4（触发器 `run_agent` 关联 queued assignment）**未做**：触发器路�
 - **行为变更**：`runner_enabled=True` 但从未打开 `auto_run_enabled` 的已有 Agent，上线后不再自动抢单，任务会留在 TODO 等人工指派或 pull 兜底。这是有意默认，需要在发布说明里点明；Agent 详情页「运行时」标签下现已显式呈现该开关与生效范围。
 - **数据库**：需执行 `python scripts/run-api-migrations.py add_agent_auto_run_enabled`（或等价迁移入口）为 `agents` 表加列；`_column_exists` 幂等，可重复执行。
 - **可选常驻**：过期租约回收默认随 health-check 触发；如需独立兜底，可 `python scripts/run_agent_lease_reclaimer.py --loop --interval 120`。
+
+## §10 2027-01-01 晚间补充：生产发布、迁移与回归对照
+
+### 10.1 生产发布（landui-001）
+
+- 前端 webpage `29f4b6e` → `/data/todo-for-ai/web`，主包 `index-CsMrD4Vq.js`（线上 bundle 内
+  `auto_run_enabled` 出现 7 次、`autoRunEnabled` 16 次、`auto_run_scope` 1 次，证明本次 UI 上线）。
+- 后端 api-server `74e739b` → `/opt/todo-for-ai/src/todo-for-ai-api-server`，`systemctl restart
+  todo4ai-api`，健康检查 `127.0.0.1:50110/health` 200；公网 `GET /` 200、`GET
+  /todo-for-ai/api/v1/health` 200。
+
+### 10.2 迁移与踩坑
+
+`deploy-prod.sh --migrate=add_agent_auto_run_enabled` **失败过一次**：脚本只在远端 `cd
+$API_DIR` 后调用迁移器，没加载 `/opt/todo-for-ai/app.env`，`app.py` 退回默认
+`root@localhost` → `(1045, "Access denied ... using password: YES")`。此时源码已覆盖、服务未
+重启（脚本按设计停机保护）。修法与验证：
+
+1. 父仓 `scripts/deploy-prod.sh` 迁移段改为 `set -a && . $API_DIR/../app.env && set +a` 再跑
+   （提交 `2efe5db1`，经 `dev`→`main` `6087e5ec`）。
+2. 手工补跑同一迁移器（先 source app.env）→ `MIGRATION_OK add_agent_auto_run_enabled`、
+   `MIGRATION_ALL_OK`；重启后 `HEALTH_OK`、`is-active = active`。
+3. 生产库核对（ORM 读列）：`has_col=True total_agents=1 group=[(0, 1)]` —— 既有 Agent 保持
+   「不自动干活」；`_auto_run_scope()` 实调返回 `{'workspace_id': 1, 'project_ids': [],
+   'all_projects': True}`。注意 `Agent.to_dict()` **不含** `auto_run_scope`（只在
+   `GET …/runner-config` 出现），用它验证会误判为 None。
+
+### 10.3 回归对照（改动前 vs 改动后，同一套 SQLite 会话库）
+
+`tests/unit/services` 改动前 `671 passed, 5 skipped` → 改动后 `1 failed, 679 passed, 1 skipped`，
+唯一失败 `test_budget_gate_script.py::test_gate_passes_on_current_tree` 是**既有欠账**
+（`overrun.mcp_gate`：/mcp 网关退役后 `api/mcp/handlers/task_tools.py` 不再调 `done_gate`），
+与本次改动无关（门禁直接实跑输出「通过 23 项，失败 1 项」）。
+
+`tests/unit/api`（单独跑、-p no:cacheprovider）改动前 `114 failed, 2188 passed, 106 errors` vs
+改动后 `114 failed, 2195 passed, 106 errors`：失败/错误集合**逐条相同**（`comm` 对拍差值 0）。
+这批红是既有测试互相污染（`test_budgets.py` / `test_commit_handoff.py` / `test_tasks_extended.py`
+等）在会话级 SQLite 单连接池下累积的产物，与本次改动无关。`tests/integration` 单独跑
+`12 passed`。本次新增/改动的 5 个测试文件（`test_agent_automation_api.py`、
+`test_agent_working_schedule_api.py`、`test_orchestration_capacity.py`、`test_lease_reclaim.py`、
+`test_maintenance/*`、`test_auto_run_e2e.py`）合计 149 passed。
+
+### 10.4 仓库安全收口
+
+`.pm2/`、`.todo-for-ai-pm2/` 下的 `dump.pm2*` 会带入宿主进程环境变量（实测含 sk- 前缀的
+API key/token），而本仓库是**公开**仓库。已加 `.gitignore` 并从索引 `git rm --cached`
+（提交 `2efe5db1`）。历史提交里旧 dump 仍在，彻底清除需重写历史并轮换相关密钥，尚未执行。
