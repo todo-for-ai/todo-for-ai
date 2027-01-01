@@ -222,10 +222,28 @@ $API_DIR` 后调用迁移器，没加载 `/opt/todo-for-ai/app.env`，`app.py` �
 `root@localhost` → `(1045, "Access denied ... using password: YES")`。此时源码已覆盖、服务未
 重启（脚本按设计停机保护）。修法与验证：
 
-1. 父仓 `scripts/deploy-prod.sh` 迁移段改为 `set -a && . $API_DIR/../app.env && set +a` 再跑
+1. 父仓 `scripts/deploy-prod.sh` 迁移段改为在跑迁移器前先 source 生产配置
    （提交 `2efe5db1`，经 `dev`→`main` `6087e5ec`）。
 2. 手工补跑同一迁移器（先 source app.env）→ `MIGRATION_OK add_agent_auto_run_enabled`、
    `MIGRATION_ALL_OK`；重启后 `HEALTH_OK`、`is-active = active`。
+
+**第二轮踩坑（同日晚）：那版修复本身也是坏的。** `2efe5db1` 把配置路径写成
+`"$API_DIR/../app.env"` 推导，而 `API_DIR=/opt/todo-for-ai/src/todo-for-ai-api-server`，上一级
+是 `/opt/todo-for-ai/src/`，不是 `/opt/todo-for-ai/` —— 远端直接报
+`/opt/todo-for-ai/src/todo-for-ai-api-server/../app.env: No such file or directory`，`set -a && .`
+失败后整条 `&&` 链条退出，迁移再次失败、源码又已被覆盖。最终修法与验证（脚本当前形态）：
+
+- 配置路径改为显式变量 `APP_ENV="${APP_ENV:-/opt/todo-for-ai/app.env}"`（与环境变量区其余项一致，
+  不再从 `API_DIR` 相对推导），并写进脚本头注释的环境变量清单。
+- **前置检查提前到所有远端写操作之前**：带 `--migrate` 且非 `--target=frontend` 时，SSH 连通检查后
+  立刻执行 `test -r $APP_ENV && set -a && . $APP_ENV && set +a`，失败就 `die`。这样「配置缺失」
+  不会再变成「源码已覆盖 + 迁移失败 + 服务未重启」的半发布状态。
+- 端到端复验：`bash scripts/deploy-prod.sh --target=backend --migrate=add_agent_auto_run_enabled`
+  全链路通过 —— `✓ 生产配置 /opt/todo-for-ai/app.env 可读` → `✓ 后端源码已覆盖并通过 compileall`
+  → `MIGRATION_OK add_agent_auto_run_enabled` / `MIGRATION_ALL_OK`（幂等：输出
+  `⏭️ agents.auto_run_enabled 已存在，跳过`）→ `HEALTH_OK` / `✓ 服务 todo4ai-api 已重启并通过健康检查`
+  → 备份与旧镜像清理正常收尾。随后复核 `sudo -n systemctl is-active todo4ai-api` = `active`，
+  本机 `127.0.0.1:50110/todo-for-ai/api/v1/health` 200，公网 `GET /` 200、`GET /todo-for-ai/api/v1/health` 200。
 3. 生产库核对（ORM 读列）：`has_col=True total_agents=1 group=[(0, 1)]` —— 既有 Agent 保持
    「不自动干活」；`_auto_run_scope()` 实调返回 `{'workspace_id': 1, 'project_ids': [],
    'all_projects': True}`。注意 `Agent.to_dict()` **不含** `auto_run_scope`（只在
