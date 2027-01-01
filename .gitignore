@@ -246,6 +246,9 @@ typings/
 
 # Local PM2 runtime files (repo-local process manager state)
 .pm2-local/
+# PM2 运行时 dump 会带入进程环境变量（API key/token 等凭据），不入库（2027-01-02 收口）
+.pm2/
+.todo-for-ai-pm2/
 
 # parcel-bundler cache (https://parceljs.org/)
 .cache
