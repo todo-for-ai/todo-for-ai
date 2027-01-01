@@ -24,3 +24,4 @@
 功能与使用：`PERSONAL_AGENT.md`、`CLIENT_SESSIONS.md`、`notification-architecture.md`、`notification-system-plan.md`、`AI_CLIENT_INTEGRATION.md`、`AGENT_RUNTIME_SKILL.md`、`USER_GUIDE.md`、`FAQ.md`、`testing-guide.md`、`MCP_TEST_CASES.md`、`MCP_PRIVATE_DEPLOYMENT.md`、`PRIVATE_DEPLOYMENT.md`、`QUICK_DEPLOY.md`、`Milkdown-react-doc.md`。
 
 子目录：`agent-runtime/`、`images/`、`Milkdown/`、`private/`、`superpowers/`。
+- [design/2027-01-02-orphan-reclaim.md](design/2027-01-02-orphan-reclaim.md) — 孤儿任务回收：IN_PROGRESS 却无活跃租约的任务按宽限期回 TODO（两条路径分界与幂等）
