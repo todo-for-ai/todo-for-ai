@@ -269,3 +269,55 @@ $API_DIR` 后调用迁移器，没加载 `/opt/todo-for-ai/app.env`，`app.py` �
 `.pm2/`、`.todo-for-ai-pm2/` 下的 `dump.pm2*` 会带入宿主进程环境变量（实测含 sk- 前缀的
 API key/token），而本仓库是**公开**仓库。已加 `.gitignore` 并从索引 `git rm --cached`
 （提交 `2efe5db1`）。历史提交里旧 dump 仍在，彻底清除需重写历史并轮换相关密钥，尚未执行。
+
+## §11 2027-01-02 第二轮：统一派发、意愿门、可见性、孤儿回收（T1–T4 与发布）
+
+本轮把「开了自动干活但没动静」的四种断点逐个补上，并把过程做成可读面。详细设计与取舍见
+[2027-01-02-auto-run-visibility.md](2027-01-02-auto-run-visibility.md) 与
+[2027-01-02-orphan-reclaim.md](2027-01-02-orphan-reclaim.md)，此处只记落地与验收。
+
+### 11.1 四个任务的结果
+
+| 任务 | 内容 | 关键位置 |
+| --- | --- | --- |
+| T1 | `services/auto_run_dispatch.py` 作为唯一派发门面，connector 等非 REST 建任务路径也进入派发 | `services/auto_run_dispatch.py`、`api/connectors.py`（generic/lark/wecom 在 commit 后调 `dispatch_auto_run_by_id`） |
+| T2 | `pull_tasks` 尊重 `auto_run_enabled`：关闭时新 todo 不主动领，续跑与显式指派仍放行 | `api/agent_runtime_pull.py:767`（`auto_run_disabled` 门） |
+| T3 | 派发阻断持久化 + `GET /workspaces/<wid>/auto-run/overview` + 前端概览卡片 | `services/auto_run_block_log.py`、`api/agent_automation/routes_overview.py:127`、`todo-for-ai-webpage/src/pages/agents/components/AutoRunOverviewCard.tsx` |
+| T4 | 孤儿任务回收：`IN_PROGRESS` 但无活跃租约超宽限期自动回 TODO | `services/lease_reclaim.py:166` `reclaim_orphan_tasks`（宽限期默认 1800s） |
+
+### 11.2 端到端验证（本轮实跑输出）
+
+**进程内 e2e（`tests/integration/test_auto_run_e2e.py`，8 例，连跑两轮均 `8 passed`）**：
+REST 建 AI 任务 + 通用 Webhook connector 入站两条路径，各覆盖开/关两种；关闭时任务留 TODO
+且无 attempt/lease，开启时同事务建 attempt+lease 并置 IN_PROGRESS，connector 入站响应带
+`auto_run.dispatched=true`。
+
+**真实进程探针（`scripts/auto_run_e2e_probe.py`，只绑 127.0.0.1，跑完即停）**：
+
+```
+listen_addrs: ["127.0.0.1"]   only_loopback: true
+db_row_counts: {agent_task_attempts: 1, agent_task_leases: 1}
+switch_off_task: {id: 1, status: "todo"}
+switch_on_task:  {id: 2, status: "in_progress"}
+assert_ok: true   stopped pid=True port_released=True
+```
+
+### 11.3 发布（landui-001，2027-01-02 06:16 CST）
+
+- `todo-for-ai-api-server` `dev` → `main` 合并 `7e9d844`；`todo-for-ai-webpage` `dev` → `main`
+  合并 `e95d1b2`；父仓 `dev` 更新子模块指针 `fb3f8cc0`。
+- `bash scripts/deploy-prod.sh` 全量发布：前端 `index-BoYHvIud.js`（线上 md5 与本地构建一致
+  `c633ebb5…`），后端 `compileall` 通过，`HEALTH_OK`，备份 `web-20270102-061517.tgz` /
+  `api-src-20270102-061517.tgz`。
+- 线上核对：`/todo-for-ai/pages/login` 200、`/todo-for-ai/api/v1/health` 200；
+  线上 bundle 含本轮标识（`auto-run/overview` 1 次、`最近一次派发阻断` 1 次、`活跃租约` 3 次、
+  `orphan_todos` 1 次）；未鉴权访问真实概览路由
+  `GET /todo-for-ai/api/v1/workspaces/1/auto-run/overview` 返回 **401**（路由存在且要求鉴权，
+  而非 404）。生产 venv 内实测 `orphan_grace_seconds() = 1800`、`reclaim_orphan_tasks` 可导入。
+
+### 11.4 遗留
+
+- 生产库现有 1 个 Agent 且 `auto_run_enabled=0`，线上要看到真正的自动干活需要先建/开一个 Agent。
+- `tests/unit/api` 既有 114 failed / 106 errors 与 `test_budget_gate_script` 的 `overrun.mcp_gate`
+  仍是既有欠账（本轮各改动套件单独跑全绿）。
+- 公开仓库历史仍含带 sk- 前缀密钥的 pm2 dump（§10.4），需历史重写 + 轮换。
