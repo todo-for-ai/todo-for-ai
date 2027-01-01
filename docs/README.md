@@ -15,6 +15,7 @@
 ### 重点设计文档
 
 - [design/2027-01-01-agent-auto-run.md](design/2027-01-01-agent-auto-run.md) — Agent 自动干活机制：三条既有链路、四个缺口、`auto_run_enabled` 开关语义与实施拆分
+- [design/2027-01-02-auto-run-visibility.md](design/2027-01-02-auto-run-visibility.md) — 自动干活的可见性：派发阻断持久化 + `auto-run/overview` 只读接口与前端概览卡片
 
 ## 根目录存量文档（待逐步迁入上述类别）
 
