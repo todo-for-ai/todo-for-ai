@@ -12,6 +12,10 @@
 - [design/](design/README.md) — 设计文档
 - [notes/](notes/README.md) — 零散笔记
 
+### 重点设计文档
+
+- [design/2027-01-01-agent-auto-run.md](design/2027-01-01-agent-auto-run.md) — Agent 自动干活机制：三条既有链路、四个缺口、`auto_run_enabled` 开关语义与实施拆分
+
 ## 根目录存量文档（待逐步迁入上述类别）
 
 架构与规范：`ARCHITECTURE.md`、`AGENT_PLATFORM_SPEC.md`、`API.md`、`database-design.md`、`CLAUDE_CODE_INTEGRATION_DESIGN.md`、`CLAUDE_CODE_WRAPPER_ARCHITECTURE.md`、`BUDGET_CONTROL_DESIGN.md`、`WORKFLOW_CANVAS_AND_INTEGRATIONS.md`、`A_CHAIN_SECRET_EXPANSION_V2.md`、`AGENT_DETAIL_EXPANSION_V12.md`、`DIFY_WORKFLOW_BENCHMARK.md`、`ENGINEERING_AT_SCALE.md`、`REFERENCE_BENCHMARK.md`、`PRODUCT_ROADMAP.md`。
