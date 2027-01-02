@@ -181,6 +181,48 @@ api/agent_common.py:70  ensure_workspace_manage_access() # workspace.owner_id �
 3. **读端永不回写**：任何读路径（含双读回退到 JSON 列）都不得把旧列内容写回关系表；
    存量回填只在迁移脚本 `migrations/add_agent_project_grants.py` 做一次。
 
+### 三之三、对象版 / ID 版判权的调用点核对（T11，2027-01-03）
+
+判权函数分成两组，**签名不同、参数位置含义不同**，混用会静默失效：
+
+| 形态 | 函数 | 接受 | 不接受 |
+| --- | --- | --- | --- |
+| 对象版 | `user_can_view_project` / `user_can_edit_project` / `user_can_manage_project` / `user_can_admin_project` / `user_is_project_admin` / `user_can_access_task` | `user`：`models.User` 对象；`project`：`Project` 对象**或项目 ID**（经 `_coerce_project` 兜底） | **用户 ID**——传 `user.id` 会在 `get_user_project_role` 里先执行 `project.owner_id == user.id` 抛 `AttributeError` |
+| 纯 ID 版 | `user_id_can_view_project` / `user_id_can_edit_project` / `user_id_can_manage_project` | `user_id`：整数；`project`：`Project` 对象或项目 ID | 无（内部 `db.session.get(User, int(user_id))`，`user_id is None` 直接返回 `None`） |
+
+因此判权只有两条铁律：**手里是用户对象就走对象版，手里只有 `user.id` 就走纯 ID 版**；
+项目这一侧两种形态都可以传 ID（对象版会自动 `db.session.get(Project, ...)`），不必额外包装。
+
+核对方法：`grep -rn "user_can_view_project\|user_can_edit_project\|user_can_manage_project\|user_can_admin_project" --include=*.py api/ services/`，
+逐一确认第一个实参是对象还是整数。结论（2027-01-03 全仓逐点核对）：
+
+| 位置 | 实参 | 结论 |
+| --- | --- | --- |
+| `api/agents/agent_assignments.py:79` | `current_user.id` + `pid`（整数） | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/agents/agent_assignments.py:133` | `user.id` + `pid` | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/agents/agent_assignments.py:189` | `current_user.id` + `pid` | 曾误用对象版 → **改调 `user_id_can_view_project`** |
+| `api/tasks/routes_review.py:33` | `user.id` + `pid`（`db.session.query(Project.id)` 取的整数） | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/tasks/routes_batch.py:37` | 动态选取的函数对象，随后 `check(current_user, task.project)` | 正确：`current_user` 与 `task.project` 都是对象 |
+| `api/tasks/routes_batch.py:186` | `get_current_user()` + `task.project` | 正确 |
+| `api/tasks/routes_chat.py:20` | `get_current_user()` + `task.project` | 正确 |
+| `api/tasks/routes_task_graph.py:26` | `user` + `project`（路由参数加载的 `Project`） | 正确 |
+| `api/task_logs.py:37` | `current_user` + `task.project` | 正确 |
+| `api/tasks/routes_attachments.py:30`、`:146` | `current_user` + `task.project` | 正确 |
+| `api/tasks/routes_agent_loop.py:52`、`:136` | `user` + `db.session.get(Project, ...)` | 正确 |
+| `api/projects/routes_project_overview.py:70` | `current_user` + `project` | 正确 |
+| `api/agents/cross_project.py:169`、`:193` | `user` + `Project.query.get(...)`；`user` + `project` | 正确（注意 `:169` 项目侧是对象，不是 ID） |
+| `api/agents/knowledge.py:160`、`api/agents/conflicts.py:79`、`:84`、`api/agents/_shared.py:233`、`api/agents/run_logs.py:45`、`api/agents/messaging.py:76`、`:196`、`api/agents/protocols.py:74`、`:176`、`:182`、`api/agents/task_shared_context.py:40` | 均为用户对象 + 项目/`task.project` 对象 | 正确 |
+| `api/personal_agent_chat_host.py:1329` | `user` + `project`（宿主契约保证是 `models.User`） | 正确 |
+| `api/client_sessions.py:184`、`services/project_access.py:223` | 用户 ID | 早已使用 `user_id_can_view_project` |
+| `services/project_access.py:165`（`user_can_access_task`）、`:291`（`validate_project_participants` 内 `db.session.get(User, pid)`） | 用户对象 | 正确 |
+
+`user_can_manage_project` / `user_can_admin_project` 当前**没有任何调用点**（只有定义），
+为对称起见 `user_id_can_manage_project` 一并补齐，后续新调用方不必再自己解包用户对象。
+
+**回归锁定**：`tests/unit/services/test_project_access_parity.py` 对 owner / ACTIVE 成员 / 非成员 /
+已移除成员四类主体断言 `user_can_view_project(user, project) == user_id_can_view_project(user.id, project)`，
+并用 `inspect.getsource` 静态断言上述四处批量筛选已不再出现「传 `user.id` / `current_user.id` 给对象版」的写法。
+
 ## 四、角色阶梯与协同逻辑
 
 ### 4.1 组织四档（不动档位，只收敛真相）
