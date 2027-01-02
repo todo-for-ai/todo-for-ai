@@ -1,6 +1,6 @@
 # 组织 / 项目 / 用户 / Agent 角色模型重规划
 
-日期：2027-01-02　状态：设计 + 分阶段落地中
+日期：2027-01-02　状态：已落地（T1–T7 全部完成，2027-01-02 发布生产）
 
 本文重规划四类核心对象的**数据结构字段**与**协同逻辑**（谁能对谁做什么），只处理
 「归属 / 角色 / 授权」这一层，不改业务功能。所有结论都能落到具体文件行号，落地任务在
@@ -263,6 +263,65 @@ JSON 列不被采纳（避免双写漂移）；③ 两处都为空 = 「无项�
 
 每步的验收标准与验证命令见 `vibe-goal` 任务清单（T1–T7），T7 负责端到端回归与生产
 一致性探针。
+
+## 五之二、验证证据（T7 端到端回归，2027-01-02）
+
+### 5.1 单元测试套件
+
+六个套件逐文件单跑全绿（`pytest -q --no-cov`，全部 exit 0），另有四套件合跑 53 passed：
+
+| 套件 | passed |
+| --- | --- |
+| `tests/unit/api/test_organizations.py` | 13 |
+| `tests/unit/api/test_mixed_collaboration_access.py` | 12 |
+| `tests/unit/api/test_agent_access_control.py` | 26 |
+| `tests/unit/api/test_tasks_access_scope.py` | 2 |
+| `tests/unit/services/test_agent_project_grants.py` | 12 |
+| `tests/unit/services/test_role_ladder_mapping.py` | 19 |
+| **合计** | **84** |
+
+四套件合跑（validate 命令）53 passed；T6 的 12 例关系表测试与 T5 的 19 例映射测试
+单独跑亦全绿，覆盖「写端只写表 / 读端双读回退 / 迁移幂等 / 组织→项目档位映射」。
+
+### 5.2 生产库一致性探针
+
+探针脚本：`todo-for-ai-api-server/scripts/probe_role_consistency.py`（只读，输出
+`KEY=VALUE`，异常时 exit 1）。2027-01-02 13:58 在生产 landui-001
+（`/opt/todo-for-ai/src/todo-for-ai-api-server`，库内数据）执行输出：
+
+```text
+ORG_MEMBERS_TOTAL=1
+ORG_MEMBER_ROLE_MISMATCH=0
+AGENT_PROJECT_GRANTS_TABLE=1
+AGENTS_TOTAL=1
+AGENT_JSON_NONEMPTY=0
+AGENT_PROJECT_GRANTS_ROWS=0
+AGENT_JSON_WITHOUT_GRANTS=0
+GRANT_ORPHANS=0
+ROLE_CONSISTENCY_OK=1
+```
+
+即：组织成员缓存 `role` 与 `organization_member_roles` 系统角色绑定不一致数为 **0**；
+`allowed_project_ids` 非空但关系表无记录的 Agent 数为 **0**；孤儿授权（指向不存在项目）
+**0**；结果 `ROLE_CONSISTENCY_OK=1`、进程 exit 0。
+
+探针可信度已反向验证：在临时 sqlite 库里人工造「绑定 admin、缓存写 member」且
+「Agent 旧 JSON 非空、grants 表为空」的数据后，输出 `ORG_MEMBER_ROLE_MISMATCH=1`、
+`AGENT_JSON_WITHOUT_GRANTS=1`、`ROLE_CONSISTENCY_OK=0` 并以 exit 1 结束——不是永远打绿的摆设。
+
+### 5.3 迁移幂等性
+
+`migrations/add_agent_project_grants.py` 在临时 sqlite 库连续执行两次：首次
+`➕ 创建 agent_project_grants 表` + `✅ 回填 0 条授权`；第二次
+`⏭️ agent_project_grants 已存在，跳过建表` + `✅ 回填 0 条授权`，两次均 exit 0。
+生产发布时该表已由应用启动 `create_all` 建好，迁移同样输出「已存在，跳过建表」。
+
+### 5.4 发布时间与版本
+
+- 后端发布：2027-01-02 13:55（landui-001），api-server `main` = `51203d8`
+  （含 T6 `feat/project-grants` 与 T7 探针），迁移 `add_agent_project_grants` 执行成功，
+  `todo4ai-api` 重启后健康检查通过（`HEALTH_OK`）。
+- 线上验收：`https://todo.myaigchub.cn/todo-for-ai/pages/login`，公网 API `health=healthy`。
 
 ## 六、实施拆分
 

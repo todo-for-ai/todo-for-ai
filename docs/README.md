@@ -25,3 +25,4 @@
 
 子目录：`agent-runtime/`、`images/`、`Milkdown/`、`private/`、`superpowers/`。
 - [design/2027-01-02-orphan-reclaim.md](design/2027-01-02-orphan-reclaim.md) — 孤儿任务回收：IN_PROGRESS 却无活跃租约的任务按宽限期回 TODO（两条路径分界与幂等）
+- [design/2027-01-02-role-model-redesign.md](design/2027-01-02-role-model-redesign.md) — 组织/项目/用户/Agent 角色模型重规划：字段口径、角色阶梯映射、授权关系化（T1–T7 落地 + 生产一致性探针验证证据）
