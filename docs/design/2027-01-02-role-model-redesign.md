@@ -159,6 +159,28 @@ api/agent_common.py:70  ensure_workspace_manage_access() # workspace.owner_id �
 | AgentProjectGrant | (agent_id, project_id) | 授权关系唯一载体，可索引、可审计、随项目/Agent 删除级联 |
 | Task | `owner_id` | 冗余性能字段，语义等于「所属项目的 owner」，不作为权限依据 |
 
+### 三之二、字段权威性一览（谁是权威、谁是派生）
+
+上表列的是逐字段口径；本表按**三类判权问题**归并，明确每类的权威来源、派生缓存与唯一读/写入口。
+凡标「唯一」处，其它文件不得再写第二份实现；新增调用方一律复用该入口。
+
+| 判权问题 | 权威来源（唯一真相） | 派生缓存 / 只读兼容 | 唯一读入口 | 唯一写入口 |
+| --- | --- | --- | --- | --- |
+| 组织角色（谁能管组织） | `organization_member_roles` 绑定（`OrganizationMemberRole`，自定义角色 `is_system=False` 也走这里） | `OrganizationMember.role` 主角色缓存：仅取系统角色里按 `ROLE_PRIORITY`（`models/organization.py:29`，由 `OrganizationRole` 枚举派生；`api/organizations/constants.py:3` 只 re-export）最高的一档，由 `api/organizations/shared.py:_sync_member_primary_role` 重算 | `User.get_organization_roles` / `User.get_organization_role`（`models/user.py:290` / `:345`，绑定优先、组织 owner 直出）→ `services/role_ladder.organization_project_role_floor` 映射成项目角色下限 | 仅 `api/organizations/shared.py:_replace_member_roles`（写完绑定即调同步函数），禁止裸写 `member.role` 枚举 |
+| Task 归属与访问（谁能看/改任务） | 项目级可见性：项目 owner 或 ACTIVE `ProjectMember`（viewer+ 可见、member+ 可写）；`Task.project_id` 为 `nullable=False`（`models/task.py:39`），任务**必属项目** | `Task.owner_id`（`nullable=True`，`models/task.py:40`）是冗余展示字段，**不单独构成权限依据**；仅当调用方拿不到项目对象时作为归属兜底 | `services/project_access.user_can_access_task(user, task, project=None)`（`services/project_access.py:134`，T9 收敛的单一实现）与纯 ID 变体 `user_id_can_view_project`（`:130`） | 随创建/转移任务的写点维护，判权一律只读上列入口 |
+| 跨项目授权（Agent 能进哪些项目） | `agent_project_grants` 关系表（`(agent_id, project_id)` 唯一，可索引、可审计、随项目/Agent 删除级联） | `Agent.allowed_project_ids`（JSON 列）**只读兼容**：仅当关系表对该 Agent 无任何记录时回退使用 | `services/agent_project_grants.effective_agent_project_ids(agent)`（双读唯一实现）；上层包装 `services/project_access._agent_allowed_project_ids` / `models/agent.py:Agent.effective_project_ids()`；判权终点 `services/project_access.agent_project_access(agent, project)` | `services/agent_project_grants.set_agent_project_grants / add_project_grant / remove_project_grant`（只写关系表，绝不回写 JSON 列） |
+
+三条配套约束：
+
+1. **空集合语义**：`effective_agent_project_ids` 返回空集合表示「未配置项目限制」= 该 Agent 对其工作区可见，
+   由 `agent_project_access` 解释，而不是「什么都看不到」。写端传空列表即恢复这一语义。
+2. **列表口径不另开路径**：`accessible_user_agents`（Agent 列表/看板）的跨项目授权只走
+   `list_project_agents` → `agent_project_access`，自身不读 `allowed_project_ids`；
+   `user_editable_project_ids` 只描述**人类用户**的项目可写集（项目 owner + ACTIVE member），
+   与 Agent 授权完全无关——把 Agent 可见性挂到它身上属于口径错误。
+3. **读端永不回写**：任何读路径（含双读回退到 JSON 列）都不得把旧列内容写回关系表；
+   存量回填只在迁移脚本 `migrations/add_agent_project_grants.py` 做一次。
+
 ## 四、角色阶梯与协同逻辑
 
 ### 4.1 组织四档（不动档位，只收敛真相）
