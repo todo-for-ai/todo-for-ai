@@ -1,6 +1,6 @@
 # 组织 / 项目 / 用户 / Agent 角色模型重规划
 
-日期：2027-01-02　状态：已落地（T1–T7 全部完成，2027-01-02 发布生产）
+日期：2027-01-02　状态：已落地（T1–T11 全部完成；T1–T7 于 2027-01-02 发布生产，第二轮 T8–T11 于 2027-01-03 合入 dev）
 
 本文重规划四类核心对象的**数据结构字段**与**协同逻辑**（谁能对谁做什么），只处理
 「归属 / 角色 / 授权」这一层，不改业务功能。所有结论都能落到具体文件行号，落地任务在
@@ -158,6 +158,70 @@ api/agent_common.py:70  ensure_workspace_manage_access() # workspace.owner_id �
 | Agent | `allowed_project_ids` | 存量兼容字段，**只读**；新写入走 `agent_project_grants` |
 | AgentProjectGrant | (agent_id, project_id) | 授权关系唯一载体，可索引、可审计、随项目/Agent 删除级联 |
 | Task | `owner_id` | 冗余性能字段，语义等于「所属项目的 owner」，不作为权限依据 |
+
+### 三之二、字段权威性一览（谁是权威、谁是派生）
+
+上表列的是逐字段口径；本表按**三类判权问题**归并，明确每类的权威来源、派生缓存与唯一读/写入口。
+凡标「唯一」处，其它文件不得再写第二份实现；新增调用方一律复用该入口。
+
+| 判权问题 | 权威来源（唯一真相） | 派生缓存 / 只读兼容 | 唯一读入口 | 唯一写入口 |
+| --- | --- | --- | --- | --- |
+| 组织角色（谁能管组织） | `organization_member_roles` 绑定（`OrganizationMemberRole`，自定义角色 `is_system=False` 也走这里） | `OrganizationMember.role` 主角色缓存：仅取系统角色里按 `ROLE_PRIORITY`（`models/organization.py:29`，由 `OrganizationRole` 枚举派生；`api/organizations/constants.py:3` 只 re-export）最高的一档，由 `api/organizations/shared.py:_sync_member_primary_role` 重算 | `User.get_organization_roles` / `User.get_organization_role`（`models/user.py:290` / `:345`，绑定优先、组织 owner 直出）→ `services/role_ladder.organization_project_role_floor` 映射成项目角色下限 | 仅 `api/organizations/shared.py:_replace_member_roles`（写完绑定即调同步函数），禁止裸写 `member.role` 枚举 |
+| Task 归属与访问（谁能看/改任务） | 项目级可见性：项目 owner 或 ACTIVE `ProjectMember`（viewer+ 可见、member+ 可写）；`Task.project_id` 为 `nullable=False`（`models/task.py:39`），任务**必属项目** | `Task.owner_id`（`nullable=True`，`models/task.py:40`）是冗余展示字段，**不单独构成权限依据**；仅当调用方拿不到项目对象时作为归属兜底 | `services/project_access.user_can_access_task(user, task, project=None)`（`services/project_access.py:134`，T9 收敛的单一实现）与纯 ID 变体 `user_id_can_view_project`（`:130`） | 随创建/转移任务的写点维护，判权一律只读上列入口 |
+| 跨项目授权（Agent 能进哪些项目） | `agent_project_grants` 关系表（`(agent_id, project_id)` 唯一，可索引、可审计、随项目/Agent 删除级联） | `Agent.allowed_project_ids`（JSON 列）**只读兼容**：仅当关系表对该 Agent 无任何记录时回退使用 | `services/agent_project_grants.effective_agent_project_ids(agent)`（双读唯一实现）；上层包装 `services/project_access._agent_allowed_project_ids` / `models/agent.py:Agent.effective_project_ids()`；判权终点 `services/project_access.agent_project_access(agent, project)` | `services/agent_project_grants.set_agent_project_grants / add_project_grant / remove_project_grant`（只写关系表，绝不回写 JSON 列） |
+
+三条配套约束：
+
+1. **空集合语义**：`effective_agent_project_ids` 返回空集合表示「未配置项目限制」= 该 Agent 对其工作区可见，
+   由 `agent_project_access` 解释，而不是「什么都看不到」。写端传空列表即恢复这一语义。
+2. **列表口径不另开路径**：`accessible_user_agents`（Agent 列表/看板）的跨项目授权只走
+   `list_project_agents` → `agent_project_access`，自身不读 `allowed_project_ids`；
+   `user_editable_project_ids` 只描述**人类用户**的项目可写集（项目 owner + ACTIVE member），
+   与 Agent 授权完全无关——把 Agent 可见性挂到它身上属于口径错误。
+3. **读端永不回写**：任何读路径（含双读回退到 JSON 列）都不得把旧列内容写回关系表；
+   存量回填只在迁移脚本 `migrations/add_agent_project_grants.py` 做一次。
+
+### 三之三、对象版 / ID 版判权的调用点核对（T11，2027-01-03）
+
+判权函数分成两组，**签名不同、参数位置含义不同**，混用会静默失效：
+
+| 形态 | 函数 | 接受 | 不接受 |
+| --- | --- | --- | --- |
+| 对象版 | `user_can_view_project` / `user_can_edit_project` / `user_can_manage_project` / `user_can_admin_project` / `user_is_project_admin` / `user_can_access_task` | `user`：`models.User` 对象；`project`：`Project` 对象**或项目 ID**（经 `_coerce_project` 兜底） | **用户 ID**——传 `user.id` 会在 `get_user_project_role` 里先执行 `project.owner_id == user.id` 抛 `AttributeError` |
+| 纯 ID 版 | `user_id_can_view_project` / `user_id_can_edit_project` / `user_id_can_manage_project` | `user_id`：整数；`project`：`Project` 对象或项目 ID | 无（内部 `db.session.get(User, int(user_id))`，`user_id is None` 直接返回 `None`） |
+
+因此判权只有两条铁律：**手里是用户对象就走对象版，手里只有 `user.id` 就走纯 ID 版**；
+项目这一侧两种形态都可以传 ID（对象版会自动 `db.session.get(Project, ...)`），不必额外包装。
+
+核对方法：`grep -rn "user_can_view_project\|user_can_edit_project\|user_can_manage_project\|user_can_admin_project" --include=*.py api/ services/`，
+逐一确认第一个实参是对象还是整数。结论（2027-01-03 全仓逐点核对）：
+
+| 位置 | 实参 | 结论 |
+| --- | --- | --- |
+| `api/agents/agent_assignments.py:79` | `current_user.id` + `pid`（整数） | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/agents/agent_assignments.py:133` | `user.id` + `pid` | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/agents/agent_assignments.py:189` | `current_user.id` + `pid` | 曾误用对象版 → **改调 `user_id_can_view_project`** |
+| `api/tasks/routes_review.py:33` | `user.id` + `pid`（`db.session.query(Project.id)` 取的整数） | 曾误用对象版 → **改调 `user_id_can_edit_project`** |
+| `api/tasks/routes_batch.py:37` | 动态选取的函数对象，随后 `check(current_user, task.project)` | 正确：`current_user` 与 `task.project` 都是对象 |
+| `api/tasks/routes_batch.py:186` | `get_current_user()` + `task.project` | 正确 |
+| `api/tasks/routes_chat.py:20` | `get_current_user()` + `task.project` | 正确 |
+| `api/tasks/routes_task_graph.py:26` | `user` + `project`（路由参数加载的 `Project`） | 正确 |
+| `api/task_logs.py:37` | `current_user` + `task.project` | 正确 |
+| `api/tasks/routes_attachments.py:30`、`:146` | `current_user` + `task.project` | 正确 |
+| `api/tasks/routes_agent_loop.py:52`、`:136` | `user` + `db.session.get(Project, ...)` | 正确 |
+| `api/projects/routes_project_overview.py:70` | `current_user` + `project` | 正确 |
+| `api/agents/cross_project.py:169`、`:193` | `user` + `Project.query.get(...)`；`user` + `project` | 正确（注意 `:169` 项目侧是对象，不是 ID） |
+| `api/agents/knowledge.py:160`、`api/agents/conflicts.py:79`、`:84`、`api/agents/_shared.py:233`、`api/agents/run_logs.py:45`、`api/agents/messaging.py:76`、`:196`、`api/agents/protocols.py:74`、`:176`、`:182`、`api/agents/task_shared_context.py:40` | 均为用户对象 + 项目/`task.project` 对象 | 正确 |
+| `api/personal_agent_chat_host.py:1329` | `user` + `project`（宿主契约保证是 `models.User`） | 正确 |
+| `api/client_sessions.py:184`、`services/project_access.py:223` | 用户 ID | 早已使用 `user_id_can_view_project` |
+| `services/project_access.py:165`（`user_can_access_task`）、`:291`（`validate_project_participants` 内 `db.session.get(User, pid)`） | 用户对象 | 正确 |
+
+`user_can_manage_project` / `user_can_admin_project` 当前**没有任何调用点**（只有定义），
+为对称起见 `user_id_can_manage_project` 一并补齐，后续新调用方不必再自己解包用户对象。
+
+**回归锁定**：`tests/unit/services/test_project_access_parity.py` 对 owner / ACTIVE 成员 / 非成员 /
+已移除成员四类主体断言 `user_can_view_project(user, project) == user_id_can_view_project(user.id, project)`，
+并用 `inspect.getsource` 静态断言上述四处批量筛选已不再出现「传 `user.id` / `current_user.id` 给对象版」的写法。
 
 ## 四、角色阶梯与协同逻辑
 
@@ -334,6 +398,25 @@ ROLE_CONSISTENCY_OK=1
 | T5 | 组织↔项目角色阶梯显式映射，`agent_project_role` 修正 | standard / medium |
 | T6 | `agent_project_grants` 关系表 + 幂等迁移 + 双读兼容 | strict / high |
 | T7 | 六套件回归 + 生产一致性探针 + 发布 | light / medium |
+| T8（本轮 T1） | 组织角色优先级单一来源：`ROLE_PRIORITY` 下沉到 `models/organization.py:29`，`api/organizations/constants.py:3` 只 re-export | standard / medium |
+| T9（本轮 T2） | Task 归属与访问判定收敛：`services/project_access.user_can_access_task`（`:149`）成唯一实现，`api/inbox_service.py:459`、`api/client_sessions.py:179` 只委托 | standard / medium |
+| T10（本轮 T3） | Agent 可见性口径核对：`accessible_user_agents`（`:379`）链路只走 `list_project_agents → agent_project_access → effective_agent_project_ids`，`user_editable_project_ids`（`:308`）与人无关；补 4 例端到端 + 变异测试 | standard / medium |
+| T11（本轮 T4） | 对象版 / ID 版判权分流：`user_id_can_edit_project`（`:134`）与 `user_id_can_manage_project`（`:145`）补齐，4 处传用户 ID 的调用点改调纯 ID 变体，`test_project_access_parity.py` 锁定双版本一致性 | fix / medium |
+
+## 六之二、第二轮收敛（T8–T11，2027-01-03）
+
+第一版（T1–T7）解决的是「结构性问题」（字段重叠、双轨、JSON 列）；第二轮不再改动表结构，
+只把**同类判权问题收敛到唯一入口**，逐条如下：
+
+| 收敛项 | 之前 | 之后（唯一入口 / 证据） |
+| --- | --- | --- |
+| 组织角色优先级 | `api/organizations/constants.py` 一份规范副本，`models/user.py:348` 与 `api/dashboard.py:191` 各自手写 `['owner','admin','member','viewer']`，三份并存改一处漏两处 | 常量下沉到 `models/organization.py:29`（由 `OrganizationRole` 枚举派生），其余两处改为导入；`api/organizations/constants.py:3` 仅 re-export。改优先级只需动枚举，三处自动同步 |
+| Task 归属与访问 | `api/inbox_service.py` 与 `api/client_sessions.py` 各自手写 `project.owner_id == user.id` + 查 `ProjectMember` | `services/project_access.user_can_access_task(user, task, project=None)`（`services/project_access.py:149`）成唯一实现，`api/inbox_service.py:462` 与 `api/client_sessions.py:186`（`_project_accessible` 走 `user_id_can_view_project`）只委托，api 层不再出现裸 owner 比较 |
+| Agent 列表/看板可见性 | `accessible_user_agents` 与 `user_editable_project_ids` 口径易混（后者被误当成 Agent 授权入口） | 文档 + docstring 钉死：`accessible_user_agents`（`services/project_access.py:379`）只走 `list_project_agents → agent_can_access_project → agent_project_access → _agent_allowed_project_ids → effective_agent_project_ids`；`user_editable_project_ids`（`:308`）只由 `Project.owner_id` + `ProjectMember` 决定，与 Agent 授权无关。补 `TestVisibilityScopeEndToEnd` 4 例 + 变异测试（把 `effective_agent_project_ids` 改成 JSON 优先读序，4 例立刻 FAILED） |
+| 对象版 / ID 版判权 | 对象签名函数被传 `user.id`（`api/agents/agent_assignments.py:79/:133/:189`、`api/tasks/routes_review.py:33`），抛 `AttributeError` 导致批量筛选整屏 500 | 补齐纯 ID 变体 `user_id_can_view_project`（`:130`）/ `user_id_can_edit_project`（`:134`）/ `user_id_can_manage_project`（`:145`），4 处调用点改调 ID 变体；`tests/unit/services/test_project_access_parity.py` 10 例断言 owner / ACTIVE 成员 / 非成员 / REMOVED 四类主体双版本结果一致，并静态锁住批量筛选不再把用户 ID 传给对象签名。逐点核对表见「三之三」 |
+
+两轮的共同原则保持不变：**判权只在 `services/` 里有一套实现，api 层只调用不判断**；
+权威来源与派生缓存的关系见「三之二 字段权威性一览」。
 
 ## 七、已知风险
 
