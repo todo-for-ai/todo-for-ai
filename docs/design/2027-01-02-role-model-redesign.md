@@ -214,6 +214,35 @@ api/agent_common.py:70  ensure_workspace_manage_access() # workspace.owner_id �
 `agent_project_role()` 不再一律返回 MEMBER，而是按 4.2 的映射给出真实档位（工作区 Agent
 按其归属用户的组织角色映射；归属用户无组织角色时按项目成员角色，仍无则 MEMBER）。
 
+### 4.4 跨项目授权关系化（T6 落地）
+
+`agents.allowed_project_ids`（JSON 列）降级为**只读兼容**，授权真相收进
+`agent_project_grants`（`models/agent_project_grant.py`）：`(agent_id, project_id)` 唯一约束，
+`granted_by_user_id` 记录授权人，`source` 区分 `manual`/`migration`；三个 id 列与唯一约束
+都可建索引（旧列做不到）。
+
+写入端**只写表**，且只走 `services/agent_project_grants.py` 的三个函数：
+
+| 函数 | 语义 |
+| --- | --- |
+| `set_agent_project_grants(agent, ids, granted_by_user_id)` | 整体替换（增删差集 + flush），返回最终集合 |
+| `add_project_grant` / `remove_project_grant` | 单条增删，已存在/不存在时返回 False（幂等） |
+| `effective_agent_project_ids(agent)` | 读：表有记录用表，表空回退旧 JSON 列 |
+
+读取端统一改为 `effective_agent_project_ids()` / `Agent.effective_project_ids()`，覆盖
+`project_access._agent_allowed_project_ids`、inbox、pull 报文与派发门禁、automation 概览与
+runner 作用域、workspace insights、secrets selector、runtime controller 等 12 处直读
+JSON 列的调用点；写端 3 处（workspace 创建/更新、组织创建 Agent）改为调
+`set_agent_project_grants` 且不再写 JSON 列。
+
+**不变式（单测锁定）**：① 写入后关系表是唯一真相、JSON 列保持为空；② 关系表有记录时旧
+JSON 列不被采纳（避免双写漂移）；③ 两处都为空 = 「无项目限制、整个组织可见」的历史语义
+不变；④ 迁移脚本幂等——重复执行只打印「已存在，跳过建表 / 回填 0 条授权」。
+
+兼容兜底：`_table_ready()` 在会话自身连接上探测表是否存在，未跑迁移的老库直接回退旧列，
+读取端不会 500；探测走 `db.session.connection()` 而不是 `get_bind()`，否则在 sqlite 内存库
+上另开连接会丢掉未提交事务。
+
 ## 五、迁移路径（不破坏现有调用）
 
 分五步，每步都可独立发布、可回滚：
